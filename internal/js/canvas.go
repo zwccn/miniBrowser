@@ -288,7 +288,15 @@ func (e *MoeEngine) buildCanvasContext(st *canvasStyle) *engine.Object {
 			return moejs.Undefined(), nil
 		}},
 		{"clearRect", 4, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
-			emit(canvas.Command{Op: canvas.OpClearRect, X: num(a, 0), Y: num(a, 1), W: num(a, 2), H: num(a, 3)})
+			x, y, w, h := num(a, 0), num(a, 1), num(a, 2), num(a, 3)
+			// 全屏 clearRect 丢弃此前所有命令：既符合 Canvas 2D 语义，
+			// 又避免动画逐帧累积命令导致透明描边反复叠加、越画越亮。
+			if x <= 0 && y <= 0 && w >= float64(st.surface.Width) && h >= float64(st.surface.Height) {
+				st.surface.Clear()
+				st.doc.MarkDirty()
+				return moejs.Undefined(), nil
+			}
+			emit(canvas.Command{Op: canvas.OpClearRect, X: x, Y: y, W: w, H: h})
 			return moejs.Undefined(), nil
 		}},
 		{"beginPath", 0, func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {

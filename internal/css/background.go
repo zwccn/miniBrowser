@@ -52,6 +52,185 @@ func ParseConicGradient(s string) (*ConicGradient, bool) {
 	return g, true
 }
 
+// RadialGradient 描述 CSS radial-gradient()（椭圆/圆形径向渐变）。
+// CX/CY 为圆心相对盒的百分比位置（0..1），RX/RY 为横纵半径占盒宽高的比例（0..1）。
+type RadialGradient struct {
+	CX, CY     float64
+	RX, RY     float64
+	Stops      []GradientStop
+	IsCircle   bool
+	HasSize    bool // 显式指定了半径尺寸（如 38% 42%），否则按 farthest-corner 计算
+}
+
+// ParseRadialGradient 解析 radial-gradient([circle|ellipse]? [at <pos>]?, stop, ...)。
+func ParseRadialGradient(s string) (*RadialGradient, bool) {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(strings.ToLower(s), "radial-gradient(") || !strings.HasSuffix(s, ")") {
+		return nil, false
+	}
+	if matchingParen(s, len("radial-gradient")) != len(s)-1 {
+		return nil, false
+	}
+	body := s[len("radial-gradient(") : len(s)-1]
+	parts := splitCommas(body)
+	if len(parts) < 2 {
+		return nil, false
+	}
+	g := &RadialGradient{CX: 0.5, CY: 0.5, RX: 0.5, RY: 0.5}
+	start := 0
+	// 首段可包含形状关键字（circle/ellipse）、尺寸（38% 42%）与位置（at 50% 46%），
+	// 三者可能分布在同一段或相邻两段。按 " at " 拆分并逐项消费。
+	head := strings.TrimSpace(strings.ToLower(parts[0]))
+	shape := ""
+	sizePart, posPart := head, ""
+	if idx := strings.Index(head, " at "); idx >= 0 {
+		sizePart, posPart = strings.TrimSpace(head[:idx]), strings.TrimSpace(head[idx+4:])
+	}
+	shapeFields := strings.Fields(sizePart)
+	if len(shapeFields) > 0 && (shapeFields[0] == "circle" || shapeFields[0] == "ellipse") {
+		shape = shapeFields[0]
+		g.IsCircle = shape == "circle"
+		sizePart = strings.TrimSpace(strings.Join(shapeFields[1:], " "))
+	}
+	hasHead := shape != "" || posPart != ""
+	if sizePart != "" {
+		if rx, ry, ok := parseRadialSize(sizePart); ok {
+			g.RX, g.RY, g.HasSize = rx, ry, true
+			hasHead = true
+		} else if !hasHead {
+			// 首段其实是色标，不是尺寸
+			sizePart = ""
+		}
+	}
+	if posPart == "" && start+1 < len(parts) {
+		// 位置可能在下一段（形状关键字单独成段，如 "circle", "at 50% 50%"）
+		next := strings.TrimSpace(strings.ToLower(parts[1]))
+		if strings.HasPrefix(next, "at ") {
+			posPart = strings.TrimSpace(next[3:])
+			start = 1
+		}
+	}
+	if posPart != "" {
+		if cx, cy, ok := parseRadialPosition(posPart); ok {
+			g.CX, g.CY = cx, cy
+		}
+	}
+	if hasHead {
+		start++
+	}
+	var stops []GradientStop
+	for _, p := range parts[start:] {
+		stop, ok := parseGradientStop(p)
+		if !ok {
+			return nil, false
+		}
+		stops = append(stops, stop)
+	}
+	for _, st := range stops {
+		if st.HasLen {
+			g.Stops = stops
+			return g, true
+		}
+	}
+	g.Stops = distributeStops(stops)
+	if len(g.Stops) < 2 {
+		return nil, false
+	}
+	return g, true
+}
+
+// ResolveGradientStops 在光栅化阶段把绝对长度色标（如 1px）按渐变线长度换算为
+// 0..1 偏移并补齐未定位色标；无绝对长度色标时原样返回。
+func ResolveGradientStops(stops []GradientStop, lineLen float64) []GradientStop {
+	hasLen := false
+	for _, s := range stops {
+		if s.HasLen {
+			hasLen = true
+			break
+		}
+	}
+	if !hasLen {
+		return stops
+	}
+	if lineLen < 1e-6 {
+		lineLen = 1
+	}
+	ctx := ResolveCtx{FontSize: 16, RootFontSize: 16, ViewportW: 800, ViewportH: 600}
+	out := make([]GradientStop, len(stops))
+	for i, s := range stops {
+		if s.HasLen {
+			s.Offset = clamp01(s.Len.Resolve(ctx) / lineLen)
+			s.HasLen = false
+		}
+		out[i] = s
+	}
+	return distributeStops(out)
+}
+
+// parseRadialSize 解析径向渐变尺寸（如 "38% 42%"、"50%"、"closest-side"），
+// 返回横纵半径占盒宽高的比例。
+func parseRadialSize(s string) (float64, float64, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	switch s {
+	case "closest-side", "farthest-side", "closest-corner", "farthest-corner":
+		return 0, 0, false // 使用默认 farthest-corner 计算
+	}
+	fields := strings.Fields(s)
+	if len(fields) < 1 || len(fields) > 2 {
+		return 0, 0, false
+	}
+	conv := func(f string) (float64, bool) {
+		if strings.HasSuffix(f, "%") {
+			v, err := strconv.ParseFloat(strings.TrimSuffix(f, "%"), 64)
+			return v / 100, err == nil && v >= 0
+		}
+		return 0, false
+	}
+	x, ok := conv(fields[0])
+	if !ok {
+		return 0, 0, false
+	}
+	y := x
+	if len(fields) == 2 {
+		var ok2 bool
+		y, ok2 = conv(fields[1])
+		if !ok2 {
+			return 0, 0, false
+		}
+	}
+	return x, y, true
+}
+
+// parseRadialPosition 解析 "50% 46%" / "center" / "left top" 等圆心位置，返回 0..1 比例。
+func parseRadialPosition(s string) (float64, float64, bool) {
+	fields := strings.Fields(s)
+	if len(fields) < 1 || len(fields) > 2 {
+		return 0, 0, false
+	}
+	conv := func(f string, horiz bool) (float64, bool) {
+		switch f {
+		case "center":
+			return 0.5, true
+		case "left", "top":
+			return 0, true
+		case "right", "bottom":
+			return 1, true
+		}
+		if strings.HasSuffix(f, "%") {
+			v, err := strconv.ParseFloat(strings.TrimSuffix(f, "%"), 64)
+			return v / 100, err == nil
+		}
+		return 0, false
+	}
+	if len(fields) == 1 {
+		v, ok := conv(fields[0], true)
+		return v, 0.5, ok
+	}
+	x, ok1 := conv(fields[0], true)
+	y, ok2 := conv(fields[1], false)
+	return x, y, ok1 && ok2
+}
+
 // distributeStops 为未指定位置的色标补齐偏移位置。
 func distributeStops(stops []GradientStop) []GradientStop {
 	if len(stops) == 0 {
@@ -275,7 +454,7 @@ func splitBackgroundSlash(s string) (before, after string, ok bool) {
 func extractBackgroundImage(s string) (BackgroundImage, string) {
 	low := strings.ToLower(s)
 	bestIdx, bestEnd := -1, -1
-	for _, name := range []string{"linear-gradient(", "conic-gradient(", "url("} {
+	for _, name := range []string{"linear-gradient(", "conic-gradient(", "radial-gradient(", "url("} {
 		idx := strings.Index(low, name)
 		if idx < 0 {
 			continue

@@ -10,40 +10,109 @@ import (
 	"gobrowser/internal/paint"
 )
 
-// drawTextRun 绘制文本，支持 letter-spacing 与 @font-face 自定义字体。
+// drawTextRun 绘制文本，支持 letter-spacing、@font-face 自定义字体与 -webkit-text-stroke 描边。
 func drawTextRun(cc *gg.Context, fonts *FontBook, cmd paint.Command, color css.Color, x, y float64) {
 	cc.SetFont(fonts.FaceStyledFamily(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono, cmd.FontFamily))
-	cc.SetRGBA(color.R, color.G, color.B, color.A)
+	stroke := cmd.HasTextStroke && cmd.TextStrokeWidth > 0
+	if stroke {
+		defer cc.SetLineWidth(1)
+		cc.SetLineWidth(cmd.TextStrokeWidth)
+	}
+	drawOne := func(s string, px float64) {
+		if color.A > 0 {
+			cc.SetFont(fonts.FaceStyledFamily(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono, cmd.FontFamily))
+			cc.SetRGBA(color.R, color.G, color.B, color.A)
+			cc.DrawString(s, px, y)
+		}
+		if stroke {
+			cc.SetFont(fonts.FacePlain(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono, cmd.FontFamily))
+			sc := cmd.TextStrokeColor
+			cc.SetRGBA(sc.R, sc.G, sc.B, clampAlpha(sc.A))
+			cc.StrokeString(s, px, y)
+		}
+	}
 	if math.Abs(cmd.LetterSpacing) < 0.01 {
-		cc.DrawString(cmd.Text, x, y)
+		drawOne(cmd.Text, x)
 		return
 	}
 	cx := x
 	for _, r := range cmd.Text {
 		s := string(r)
-		cc.DrawString(s, cx, y)
+		drawOne(s, cx)
 		w, _ := cc.MeasureString(s)
 		cx += w + cmd.LetterSpacing
 	}
 }
 
+// roundedRectSDF 返回点 (px,py) 到圆角矩形的有符号距离（外部为正，内部为负）。
+func roundedRectSDF(px, py, x, y, w, h, r float64) float64 {
+	cx, cy := x+w/2, y+h/2
+	qx := math.Abs(px-cx) - (w/2 - r)
+	qy := math.Abs(py-cy) - (h/2 - r)
+	return math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - r
+}
+
+// drawBoxShadow 绘制 box-shadow。带圆角或模糊的外阴影使用圆角矩形距离场逐像素
+// 径向衰减，天然各向同性（避免 gg 多层实心圆叠加在圆形元素上产生月牙亮弧）；
+// 无圆角的小阴影保留轻量多层实现。
 func drawBoxShadow(cc *gg.Context, cmd paint.Command) {
 	for _, sh := range cmd.Shadows {
 		col := withShadowOpacity(sh.Color, cmd.Opacity)
+		if col.A <= 0 || sh.Inset {
+			continue
+		}
 		blur := sh.Blur
+		radius := cmd.Radius
+		if radius > 0 || blur >= 8 {
+			// 外发光从元素边缘（sd=0）向外扩散；spread 收缩/扩张扩散范围。
+			reach := blur*0.5 + sh.Spread
+			if reach < 2 {
+				reach = 2
+			}
+			pad := reach + 2
+			bx := int(math.Floor(cmd.Rect.X + sh.OffsetX - pad))
+			by := int(math.Floor(cmd.Rect.Y + sh.OffsetY - pad))
+			bw := int(math.Ceil(cmd.Rect.W + pad*2))
+			bh := int(math.Ceil(cmd.Rect.H + pad*2))
+			if bw < 1 || bh < 1 {
+				continue
+			}
+			img := image.NewRGBA(image.Rect(0, 0, bw, bh))
+			cr, cg, cb, ca := col.R, col.G, col.B, col.A
+			for iy := 0; iy < bh; iy++ {
+				py := float64(by+iy) + 0.5
+				for ix := 0; ix < bw; ix++ {
+					px := float64(bx+ix) + 0.5
+					sd := roundedRectSDF(px, py, cmd.Rect.X+sh.OffsetX, cmd.Rect.Y+sh.OffsetY,
+						cmd.Rect.W, cmd.Rect.H, radius)
+					if sd <= 0 || sd >= reach {
+						continue
+					}
+					t := sd / reach
+					// 边缘 1px 内线性淡入消除整数像素锯齿，整体二次衰减。
+					edgeFade := math.Min(1, sd)
+					a := ca * 0.42 * edgeFade * (1 - t) * (1 - t)
+					img.SetRGBA(ix, iy, color.RGBA{
+						R: uint8(clampAlpha(cr) * 255),
+						G: uint8(clampAlpha(cg) * 255),
+						B: uint8(clampAlpha(cb) * 255),
+						A: uint8(clampAlpha(a) * 255),
+					})
+				}
+			}
+			cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{X: float64(bx), Y: float64(by), Opacity: 1})
+			continue
+		}
+		// 直角小阴影：轻量多层叠加足够，无需逐像素 SDF。
 		layers := 1
 		if blur > 1 {
-			layers = 4
+			layers = int(math.Min(6, math.Max(2, blur/4)))
 		}
 		for i := 0; i < layers; i++ {
-			expand := sh.Spread
-			if blur > 1 {
-				// 由内向外叠加多层递减透明度的矩形，近似高斯模糊
-				frac := float64(i+1) / float64(layers)
-				expand += blur * 0.5 * frac
-			}
-			a := col.A / float64(layers)
-			cc.SetRGBA(col.R, col.G, col.B, a)
+			frac := float64(layers-i) / float64(layers)
+			expand := sh.Spread + blur*0.5*frac
+			a := col.A / float64(layers) * (0.4 + 1.2*(1-frac))
+			cc.SetRGBA(col.R, col.G, col.B, clampAlpha(a))
 			r := paint.Rect{
 				X: cmd.Rect.X + sh.OffsetX - expand,
 				Y: cmd.Rect.Y + sh.OffsetY - expand,
@@ -53,12 +122,7 @@ func drawBoxShadow(cc *gg.Context, cmd paint.Command) {
 			if r.W <= 0 || r.H <= 0 {
 				continue
 			}
-			rad := cmd.Radius + expand
-			if rad > 0 {
-				cc.DrawRoundedRectangle(r.X, r.Y, r.W, r.H, rad)
-			} else {
-				cc.DrawRectangle(r.X, r.Y, r.W, r.H)
-			}
+			cc.DrawRectangle(r.X, r.Y, r.W, r.H)
 			_ = cc.Fill()
 		}
 	}
@@ -85,6 +149,52 @@ func clampAlpha(a float64) float64 {
 	return a
 }
 
+// drawBorder 绘制元素边框，支持 dashed/dotted 线型与圆形四边分色（如 .ring.r2 的亮蓝弧段）。
+func drawBorder(cc *gg.Context, cmd paint.Command) {
+	cc.SetLineWidth(cmd.LineWidth)
+	switch cmd.BorderStyle {
+	case "dashed":
+		cc.SetDash(cmd.LineWidth*3, cmd.LineWidth*2)
+	case "dotted":
+		cc.SetDash(cmd.LineWidth, cmd.LineWidth)
+	default:
+		cc.SetDash()
+	}
+	defer cc.SetDash()
+	if cmd.BorderMultiColor {
+		// 圆形边框：按 CSS 圆角角度把圆周分为上/右/下/左四段，各用对应边颜色。
+		// 对正圆（radius≈W/2≈H/2），top 段为 225°~315°，其余每段顺延 90°。
+		cx, cy := cmd.Rect.X+cmd.Rect.W/2, cmd.Rect.Y+cmd.Rect.H/2
+		isCircle := cmd.Radius >= cmd.Rect.W/2-1 && cmd.Radius >= cmd.Rect.H/2-1 &&
+			math.Abs(cmd.Rect.W-cmd.Rect.H) < 2
+		if isCircle {
+			rad := math.Min(cmd.Rect.W, cmd.Rect.H) / 2
+			// gg 角度以弧度计，0 指向 +x，顺时针增加（与屏幕 y 向下一致）。
+			segments := [4][2]float64{
+				{225 * math.Pi / 180, 315 * math.Pi / 180}, // top
+				{315 * math.Pi / 180, 405 * math.Pi / 180}, // right
+				{45 * math.Pi / 180, 135 * math.Pi / 180},  // bottom
+				{135 * math.Pi / 180, 225 * math.Pi / 180}, // left
+			}
+			for i, seg := range segments {
+				c := cmd.BorderColors[i]
+				cc.ClearPath()
+				cc.SetRGBA(c.R, c.G, c.B, clampAlpha(c.A))
+				cc.DrawArc(cx, cy, rad, seg[0], seg[1])
+				_ = cc.Stroke()
+			}
+			return
+		}
+	}
+	cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, clampAlpha(cmd.Color.A))
+	if cmd.Radius > 0 {
+		cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
+	} else {
+		cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+	}
+	_ = cc.Stroke()
+}
+
 func drawOutline(cc *gg.Context, cmd paint.Command) {
 	cc.SetLineWidth(cmd.LineWidth)
 	switch cmd.OutlineStyle {
@@ -108,9 +218,18 @@ func drawBackground(cc *gg.Context, cmd paint.Command) {
 	if cmd.Rect.W <= 0 || cmd.Rect.H <= 0 {
 		return
 	}
+	if cmd.MaskRadial != nil {
+		drawBackgroundWithRadialMask(cc, cmd)
+		return
+	}
 	// 背景图/渐变始终裁剪到背景定位区，避免平铺时溢出到相邻元素。
 	cc.Push()
 	cc.ClipRect(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+	if cmd.Radius > 0 {
+		// border-radius 圆角裁剪（如圆形头像 core-face 的渐变背景）。
+		cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
+		cc.Clip()
+	}
 	if cmd.BgClipRect != nil {
 		cc.ClipRect(cmd.BgClipRect.X, cmd.BgClipRect.Y, cmd.BgClipRect.W, cmd.BgClipRect.H)
 	}
@@ -136,12 +255,91 @@ func drawBackground(cc *gg.Context, cmd paint.Command) {
 		tile := cmd
 		tile.Image = img
 		drawBackgroundImage(cc, tile)
+	case "radial-gradient":
+		if cmd.BgRadial == nil {
+			return
+		}
+		w, h := gradientTileSize(cmd)
+		img := renderRadialGradient(cmd.BgRadial, w, h)
+		if img == nil {
+			return
+		}
+		tile := cmd
+		tile.Image = img
+		drawBackgroundImage(cc, tile)
 	case "url":
 		if cmd.Image == nil {
 			return
 		}
 		drawBackgroundImage(cc, cmd)
 	}
+}
+
+// drawBackgroundWithRadialMask 先在离屏画布绘制背景，再按 mask-image 的径向渐变
+// alpha 逐像素相乘（CSS Masking Level 1，Chrome 109 支持，如 .grid 的中心亮边缘淡出网格）。
+func drawBackgroundWithRadialMask(cc *gg.Context, cmd paint.Command) {
+	iw, ih := int(math.Ceil(cmd.Rect.W)), int(math.Ceil(cmd.Rect.H))
+	if iw < 1 || ih < 1 {
+		return
+	}
+	tmp := gg.NewContext(iw, ih)
+	tmp.Clear() // 确保离屏画布全透明，避免不透明底色覆盖下层光晕
+	tcmd := cmd
+	tcmd.Rect.X, tcmd.Rect.Y = 0, 0
+	tcmd.BgClipRect = nil
+	tcmd.MaskRadial = nil
+	tcmd.Opacity = 1
+	drawBackground(tmp, tcmd)
+	img, ok := tmp.Image().(*image.RGBA)
+	if !ok {
+		return
+	}
+	g := cmd.MaskRadial
+	cx, cy := g.CX*cmd.Rect.W, g.CY*cmd.Rect.H
+	var rx, ry float64
+	if g.HasSize {
+		rx, ry = g.RX*cmd.Rect.W, g.RY*cmd.Rect.H
+		if g.IsCircle {
+			rx = math.Max(rx, ry)
+			ry = rx
+		}
+	} else {
+		rx = math.Max(cx, cmd.Rect.W-cx)
+		ry = math.Max(cy, cmd.Rect.H-cy)
+		if g.IsCircle {
+			r := math.Max(rx, ry)
+			rx, ry = r, r
+		}
+	}
+	if rx < 1e-6 {
+		rx = 1
+	}
+	if ry < 1e-6 {
+		ry = 1
+	}
+	stops := css.ResolveGradientStops(g.Stops, rx)
+	dx2 := make([]float64, iw)
+	for x := 0; x < iw; x++ {
+		d := (float64(x) + 0.5 - cx) / rx
+		dx2[x] = d * d
+	}
+	for y := 0; y < ih; y++ {
+		dy := (float64(y) + 0.5 - cy) / ry
+		dy2 := dy * dy
+		for x := 0; x < iw; x++ {
+			p := img.RGBAAt(x, y)
+			if p.A == 0 {
+				continue
+			}
+			t := math.Sqrt(dx2[x] + dy2)
+			maskA := sampleGradientStops(stops, clampAlpha(t)).A
+			p.A = uint8(float64(p.A) * clampAlpha(maskA))
+			img.SetRGBA(x, y, p)
+		}
+	}
+	cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
+		X: cmd.Rect.X, Y: cmd.Rect.Y, Opacity: cmd.Opacity,
+	})
 }
 
 // gradientTileSize 按 background-size 决定渐变位图的尺寸（默认铺满背景区）。
@@ -200,8 +398,17 @@ func drawBackgroundImage(cc *gg.Context, cmd paint.Command) {
 	if dh < 1 {
 		dh = 1
 	}
-	px := cmd.Rect.X + cmd.BackgroundPos.X.Resolve(ctx)/100*(cmd.Rect.W-dw)
-	py := cmd.Rect.Y + cmd.BackgroundPos.Y.Resolve(ctx)/100*(cmd.Rect.H-dh)
+	// 百分比定位相对 (容器尺寸 - 图像尺寸)，绝对长度（px/em/vw 等）直接偏移。
+	posX := cmd.BackgroundPos.X.Resolve(ctx)
+	if cmd.BackgroundPos.X.Unit == "%" {
+		posX = cmd.BackgroundPos.X.Val / 100 * (cmd.Rect.W - dw)
+	}
+	posY := cmd.BackgroundPos.Y.Resolve(ctx)
+	if cmd.BackgroundPos.Y.Unit == "%" {
+		posY = cmd.BackgroundPos.Y.Val / 100 * (cmd.Rect.H - dh)
+	}
+	px := cmd.Rect.X + posX
+	py := cmd.Rect.Y + posY
 	buf := gg.ImageBufFromImage(applyFilterImage(cmd.Image, cmd.Filter))
 	draw := func(x, y float64) {
 		cc.DrawImageEx(buf, gg.DrawImageOptions{
@@ -241,11 +448,61 @@ func renderGradient(g *css.LinearGradient, w, h float64) image.Image {
 	if lineLen < 1e-6 {
 		lineLen = 1
 	}
+	stops := css.ResolveGradientStops(g.Stops, lineLen)
 	cx, cy := float64(iw)/2, float64(ih)/2
 	for y := 0; y < ih; y++ {
 		for x := 0; x < iw; x++ {
 			t := ((float64(x)+0.5-cx)*dx + (float64(y)+0.5-cy)*dy) / lineLen + 0.5
-			col := sampleGradientStops(g.Stops, clampAlpha(t))
+			col := sampleGradientStops(stops, clampAlpha(t))
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(clampAlpha(col.R) * 255),
+				G: uint8(clampAlpha(col.G) * 255),
+				B: uint8(clampAlpha(col.B) * 255),
+				A: uint8(clampAlpha(col.A) * 255),
+			})
+		}
+	}
+	return img
+}
+
+// renderRadialGradient 将 CSS radial-gradient 逐像素光栅化为背景位图。
+// 支持 "closest-side" 语义的椭圆半径（默认 farthest-corner 近似：半径取中心到最远角的距离）。
+func renderRadialGradient(g *css.RadialGradient, w, h float64) image.Image {
+	iw, ih := int(math.Ceil(w)), int(math.Ceil(h))
+	if iw < 1 || ih < 1 || len(g.Stops) == 0 {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, iw, ih))
+	cx, cy := g.CX*w, g.CY*h
+	var rx, ry float64
+	if g.HasSize {
+		rx, ry = g.RX*w, g.RY*h
+		if g.IsCircle {
+			rx = math.Max(rx, ry)
+			ry = rx
+		}
+	} else {
+		// 默认 farthest-corner：半径取到最远角的距离；isCircle 时取两者较大值。
+		rx = math.Max(cx, w-cx)
+		ry = math.Max(cy, h-cy)
+		if g.IsCircle {
+			r := math.Max(rx, ry)
+			rx, ry = r, r
+		}
+	}
+	if rx < 1e-6 {
+		rx = 1
+	}
+	if ry < 1e-6 {
+		ry = 1
+	}
+	stops := css.ResolveGradientStops(g.Stops, rx)
+	for y := 0; y < ih; y++ {
+		for x := 0; x < iw; x++ {
+			dx := (float64(x) + 0.5 - cx) / rx
+			dy := (float64(y) + 0.5 - cy) / ry
+			t := math.Sqrt(dx*dx + dy*dy)
+			col := sampleGradientStops(stops, clampAlpha(t))
 			img.SetRGBA(x, y, color.RGBA{
 				R: uint8(clampAlpha(col.R) * 255),
 				G: uint8(clampAlpha(col.G) * 255),

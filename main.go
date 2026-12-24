@@ -131,6 +131,7 @@ func main() {
 	virtualTime := flag.Int("virtual-time", 0, "离屏模式下推进的虚拟时间（毫秒），用于执行 setTimeout/setInterval")
 	darkMode := flag.Bool("dark-mode", false, "模拟 prefers-color-scheme: dark 媒体查询")
 	logFile := flag.String("log", "", "将运行日志写入指定文件（无控制台窗口时便于排错）")
+	dumpLayout := flag.Bool("dump", false, "离屏模式下输出布局盒几何（用于与 Chrome 对比）")
 	flag.Parse()
 	winW, winH := *winWFlag, *winHFlag
 	if *logFile != "" {
@@ -425,6 +426,7 @@ func main() {
 		pendingNav = ref
 	}
 
+	dumped := false
 	pipeline := func(w, h int) []paint.Command {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
 		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
@@ -445,6 +447,10 @@ func main() {
 		})
 		cur.disp.Viewport = &vp
 		cur.disp.SetBoxTree(fr.Box)
+		if *dumpLayout && !dumped {
+			dumped = true
+			dumpBoxes(fr.Box)
+		}
 		cmds := paint.Build(fr.Box, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
 		if pop, ok := cur.disp.SelectPopup(); ok {
 			cmds = append(cmds, paint.Command{
@@ -634,7 +640,30 @@ func main() {
 	}
 }
 
-// samePageFragment 判断 target 是否与当前页同源同路径（仅锚点不同），返回 fragment。
+// dumpBoxes 输出布局盒几何（border-box 近似），供与 Chrome getBoundingClientRect 对比。
+func dumpBoxes(b *layout.Box) {
+	if b == nil {
+		return
+	}
+	if b.Node != nil && b.Node.Type == dom.ElementNode {
+		class := b.Node.AttrValue("class")
+		if class != "" {
+			st := b.Style
+			bl, br, bt, bb := st.BorderSideWidth[3], st.BorderSideWidth[1], st.BorderSideWidth[0], st.BorderSideWidth[2]
+			x := b.Rect.X - b.Padding.Left - bl
+			y := b.Rect.Y - b.Padding.Top - bt
+			w := b.Rect.W + b.Padding.Left + b.Padding.Right + bl + br
+			h := b.Rect.H + b.Padding.Top + b.Padding.Bottom + bt + bb
+			ls := st.LetterSpacing.Resolve(css.ResolveCtx{FontSize: st.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600})
+			log.Printf("DUMP .%s x=%.1f y=%.1f w=%.1f h=%.1f ff=%.1f ls=%.2f",
+				class, x, y, w, h, st.FontSize, ls)
+		}
+	}
+	for _, c := range b.Children {
+		dumpBoxes(c)
+	}
+}
+
 func samePageFragment(ref, target string) (string, bool) {
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		u1, e1 := url.Parse(ref)

@@ -96,6 +96,34 @@ func (s *layoutSession) layoutGrid(b *Box, contentX, contentY, contentW, viewpor
 	autoRowHeights := gridAutoRowSizes(rows, items, rowHeights, rowGap, c)
 	rowHeights = applyAutoRows(rows, rowHeights, autoRowHeights, rowGap, contentW, b.Style.Height, forcedH)
 
+	// 容器高度确定且 align-content 为默认 stretch/normal 时，auto 行拉伸填满容器；
+	// 否则 align-items:center 的单元格没有剩余空间（如 .avatar{display:grid;place-items:center}）。
+	ac := b.Style.AlignContent
+	if ac == "" || ac == "normal" || ac == "stretch" {
+		targetH := forcedH
+		if targetH <= 0 && !b.Style.Height.IsAuto() {
+			targetH = b.Style.Height.Resolve(c)
+		}
+		if targetH > 0 {
+			curH := sumSlice(rowHeights) + rowGap*math.Max(0, float64(len(rowHeights)-1))
+			if extra := targetH - curH; extra > 0 {
+				autoCount := 0
+				for _, t := range rows {
+					if t.Kind == "auto" || t.Kind == "min-content" || t.Kind == "max-content" {
+						autoCount++
+					}
+				}
+				if autoCount > 0 {
+					for i, t := range rows {
+						if t.Kind == "auto" || t.Kind == "min-content" || t.Kind == "max-content" {
+							rowHeights[i] += extra / float64(autoCount)
+						}
+					}
+				}
+			}
+		}
+	}
+
 	// 容器显式高度下的额外空间按 align-content 分配
 	gridX, gridY := contentX, contentY
 	contentH := sumSlice(rowHeights) + rowGap*math.Max(0, float64(len(rows)-1))
@@ -134,7 +162,7 @@ func (s *layoutSession) layoutGrid(b *Box, contentX, contentY, contentW, viewpor
 		}
 	}
 
-	s.positionGridItems(items, colWidths, rowHeights, colGap, rowGap, gridX, gridY, viewportH, c)
+	s.positionGridItems(items, colWidths, rowHeights, colGap, rowGap, gridX, gridY, viewportH, c, b.Style.JustifyItems, b.Style.AlignItems)
 	b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: contentH}
 }
 
@@ -427,7 +455,7 @@ func applyAutoRows(rows []css.GridTrack, base, measured []float64, gap, avail fl
 	return out
 }
 
-func (s *layoutSession) positionGridItems(items []*gridPlacedItem, colWidths, rowHeights []float64, colGap, rowGap, contentX, contentY, viewportH float64, ctx css.ResolveCtx) {
+func (s *layoutSession) positionGridItems(items []*gridPlacedItem, colWidths, rowHeights []float64, colGap, rowGap, contentX, contentY, viewportH float64, ctx css.ResolveCtx, containerJustify, containerAlign string) {
 	for _, it := range items {
 		x := contentX
 		for c := 0; c < it.col && c < len(colWidths); c++ {
@@ -449,29 +477,50 @@ func (s *layoutSession) positionGridItems(items []*gridPlacedItem, colWidths, ro
 		if itemW < 0 {
 			itemW = 0
 		}
-		justify := it.box.Style.JustifyItems
+		justify := containerJustify
+		if justify == "normal" || justify == "" {
+			justify = "stretch"
+		}
+		if justify == "flex-start" {
+			justify = "start"
+		} else if justify == "flex-end" {
+			justify = "end"
+		}
 		innerX := x + it.mar.Left + it.bw + it.pad.Left
-		if justify == "center" || justify == "end" {
-			intrinsic := it.measuredW - it.mar.Left - it.mar.Right - it.pad.Left - it.pad.Right - it.bw*2
-			if justify == "center" {
-				innerX += math.Max(0, (outerW-intrinsic)/2)
+		switch justify {
+		case "center", "end", "start":
+			// 非 stretch：按显式 width 或固有宽收缩，而非填满单元格。
+			if !it.box.Style.Width.IsAuto() {
+				itemW = it.box.Style.Width.Resolve(ctx)
 			} else {
-				innerX += math.Max(0, outerW-intrinsic)
+				itemW = it.measuredW - it.mar.Left - it.mar.Right - it.pad.Left - it.pad.Right - it.bw*2
+			}
+			if itemW < 0 {
+				itemW = 0
+			}
+			space := outerW - (it.pad.Left + it.pad.Right + it.bw*2) - itemW
+			if justify == "center" {
+				innerX += math.Max(0, space/2)
+			} else if justify == "end" {
+				innerX += math.Max(0, space)
 			}
 		}
 		align := it.box.Style.AlignSelf
 		if align == "auto" || align == "" {
-			align = it.box.Style.AlignItems
+			align = containerAlign
+		}
+		if align == "" {
+			align = "stretch"
 		}
 		innerY := y + it.mar.Top + it.bw + it.pad.Top
 		var forcedH float64
 		if align == "center" || align == "end" {
 			intrinsic := it.measuredH - it.mar.Top - it.mar.Bottom - it.pad.Top - it.pad.Bottom - it.bw*2
-			space := cellH - it.mar.Top - it.mar.Bottom
+			space := cellH - it.mar.Top - it.mar.Bottom - (it.pad.Top + it.pad.Bottom + it.bw*2) - intrinsic
 			if align == "center" {
-				innerY += math.Max(0, (space-intrinsic)/2)
+				innerY += math.Max(0, space/2)
 			} else {
-				innerY += math.Max(0, space-intrinsic)
+				innerY += math.Max(0, space)
 			}
 		} else if align == "stretch" && it.rowSpan == 1 {
 			forcedH = cellH - it.mar.Top - it.mar.Bottom - it.pad.Top - it.pad.Bottom - it.bw*2

@@ -36,7 +36,7 @@ func ParseShadows(s string) []Shadow {
 				sh.Color = col
 				continue
 			}
-			if l, ok := parseLength(low); ok {
+			if l, ok := parseSignedLength(low); ok && !l.IsAuto() {
 				lengths = append(lengths, l)
 			}
 		}
@@ -61,6 +61,8 @@ func ParseShadows(s string) []Shadow {
 type GradientStop struct {
 	Offset float64 // 0..1
 	Color  Color
+	HasLen bool   // true 时色标位置为绝对长度（如 1px），需在光栅化时按渐变线长度换算
+	Len    Length // 绝对长度色标位置
 }
 
 // LinearGradient 描述 CSS linear-gradient()。
@@ -101,6 +103,12 @@ func ParseLinearGradient(s string) (*LinearGradient, bool) {
 	}
 	if len(g.Stops) < 2 {
 		return nil, false
+	}
+	// 含绝对长度色标时，偏移需按渐变线像素长度换算，留到光栅化阶段处理。
+	for _, st := range g.Stops {
+		if st.HasLen {
+			return g, true
+		}
 	}
 	// 补齐未指定位置的色标（CSS Images Level 3 §3.4.1）
 	first := g.Stops[0].Offset
@@ -194,6 +202,11 @@ func parseGradientStop(s string) (GradientStop, bool) {
 		if col, ok := ParseColor(f); ok {
 			stop.Color = col
 			colorStr = f
+			continue
+		}
+		// CSS Images Level 3 允许绝对长度色标位置（如 rgba(...) 1px, transparent 1px）。
+		if l, ok := parseLength(f); ok && !l.IsAuto() {
+			stop.HasLen, stop.Len = true, l
 		}
 	}
 	if colorStr == "" {
@@ -204,10 +217,11 @@ func parseGradientStop(s string) (GradientStop, bool) {
 
 // BackgroundImage 描述 CSS background-image。
 type BackgroundImage struct {
-	Kind     string // "none" | "url" | "linear-gradient" | "conic-gradient"
+	Kind     string // "none" | "url" | "linear-gradient" | "conic-gradient" | "radial-gradient"
 	URL      string
 	Gradient *LinearGradient
 	Conic    *ConicGradient
+	Radial   *RadialGradient
 }
 
 // ParseBackgroundImage 解析 background-image 属性值（支持 url() 与 linear/conic-gradient()）。
@@ -224,6 +238,11 @@ func ParseBackgroundImage(s string) BackgroundImage {
 	if strings.HasPrefix(strings.ToLower(s), "conic-gradient(") {
 		if g, ok := ParseConicGradient(s); ok {
 			return BackgroundImage{Kind: "conic-gradient", Conic: g}
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(s), "radial-gradient(") {
+		if g, ok := ParseRadialGradient(s); ok {
+			return BackgroundImage{Kind: "radial-gradient", Radial: g}
 		}
 	}
 	low := strings.ToLower(s)

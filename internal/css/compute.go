@@ -340,6 +340,9 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	style.WordBreak = inherited.WordBreak
 	style.OverflowWrap = inherited.OverflowWrap
 	style.TextShadows = inherited.TextShadows
+	style.TextStrokeWidth = inherited.TextStrokeWidth
+	style.TextStrokeColor = inherited.TextStrokeColor
+	style.HasTextStroke = inherited.HasTextStroke
 	style.Cursor = inherited.Cursor
 	style.Inert = inherited.Inert
 	if n.Type == dom.ElementNode {

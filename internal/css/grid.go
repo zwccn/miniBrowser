@@ -258,11 +258,19 @@ func applyGridProperty(s *ComputedStyle, prop, v string) {
 		} else if len(fields) == 1 {
 			s.ColumnGap = s.RowGap
 		}
+	case "place-items":
+		// place-items: <align-items> <justify-items>?（单值同时作用于两轴）
+		fields := strings.Fields(strings.ToLower(v))
+		if len(fields) >= 1 {
+			s.AlignItems = alignKeyword(fields[0])
+			s.JustifyItems = justifyKeyword(fields[0])
+		}
+		if len(fields) >= 2 {
+			s.JustifyItems = justifyKeyword(fields[1])
+		}
 	case "justify-items":
-		low := strings.ToLower(v)
-		switch low {
-		case "start", "center", "end", "stretch", "normal":
-			s.JustifyItems = low
+		if kw := justifyKeyword(strings.ToLower(v)); kw != "" {
+			s.JustifyItems = kw
 		}
 	case "justify-content":
 		s.JustifyContent = strings.ToLower(v)
@@ -324,4 +332,21 @@ func clampGridFr(v float64) float64 {
 		return 0
 	}
 	return v
+}
+
+// alignKeyword 校验 place-items 的 align-items 分量。
+func alignKeyword(v string) string {
+	if validAlign(v) {
+		return v
+	}
+	return "stretch"
+}
+
+// justifyKeyword 校验 place-items / justify-items 的对齐关键字。
+func justifyKeyword(v string) string {
+	switch v {
+	case "start", "center", "end", "stretch", "normal", "flex-start", "flex-end":
+		return v
+	}
+	return ""
 }

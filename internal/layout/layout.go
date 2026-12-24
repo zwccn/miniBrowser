@@ -143,6 +143,11 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 	if style.Display == "none" {
 		return nil
 	}
+	// CSS 2.1 §9.7：absolute / fixed 定位使 display:inline 块化，
+	// 以便 width/height 生效（如 position:fixed 的 HUD 四角装饰）。
+	if (style.Position == "absolute" || style.Position == "fixed") && style.Display == "inline" {
+		style.Display = "block"
+	}
 	z := stackZ
 	if style.Position != "static" && !style.ZIndexAuto {
 		z = style.ZIndex
@@ -189,6 +194,10 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 		}
 		b.Canvas = n.Canvas
 		return b // 后备内容在支持 canvas 时不渲染
+	}
+	if n.Tag == "svg" {
+		// 内联 SVG 作为独立绘制表面，由 paint 层按 viewBox 与盒尺寸生成绘图命令。
+		return b
 	}
 	for _, c := range n.Children {
 		if cb := s.buildBox(c, styles, b, z); cb != nil {
@@ -374,6 +383,29 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 			b.Padding.Bottom == 0 && b.Style.BorderStyle == "none",
 	}
 	b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: 0}
+
+	// Flex 匿名文本项：文本节点作为 flex item 直接进入本函数（不再经过父级行内流），
+	// 需自行应用 text-transform 与行盒高度；否则 H=0 会被渲染层裁剪判定丢弃。
+	if b.Node != nil && b.Node.Type == dom.TextNode && b.Text != "" {
+		switch b.Style.TextTransform {
+		case "uppercase":
+			b.Text = strings.ToUpper(b.Text)
+		case "lowercase":
+			b.Text = strings.ToLower(b.Text)
+		case "capitalize":
+			b.Text = capitalizeWords(b.Text)
+		}
+		b.Text = strings.TrimSpace(b.Text)
+		lineH := forcedH
+		if lineH <= 0 {
+			lineH = b.Style.FontSize * b.Style.LineHeight
+			if lineH <= 0 {
+				lineH = b.Style.FontSize * 1.2
+			}
+		}
+		b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: lineH}
+		return
+	}
 
 	// 替换元素 <img>：按固有尺寸与属性/CSS 宽高计算显示尺寸
 	if b.Node != nil && b.Node.Tag == "img" {
@@ -827,21 +859,20 @@ func (s *layoutSession) placeTextPiece(tb *Box, text string, fc *flowCtx, lineH 
 	case "super":
 		y -= tb.Style.FontSize * 0.35
 	}
-	piece := tb
-	if !reuse {
-		piece = &Box{
-			Node: tb.Node, Style: tb.Style, Display: tb.Display,
-			Text:       text,
-			PaintOrder: tb.PaintOrder,
-			StackZ:     tb.StackZ,
-		}
+	// 始终生成新的文本片段盒，绝不改写 tb.Text：同一 Box 树可能被
+	// flex 测量与最终摆放重复布局，就地改写原始文本会导致二次断行逐字破碎。
+	piece := &Box{
+		Node: tb.Node, Style: tb.Style, Display: tb.Display,
+		Text:       text,
+		PaintOrder: tb.PaintOrder,
+		StackZ:     tb.StackZ,
 	}
-	piece.Text = text
 	piece.Rect = Rect{X: fc.inlineX, Y: y, W: w, H: h}
 	fc.inlineX += w
 	fc.lineBoxes = append(fc.lineBoxes, piece)
-	if h > fc.inlineMaxH {
-		fc.inlineMaxH = h
+	// 行盒高度由 CSS line-height 决定，而非字形墨迹高度 h（否则 line-height:1.9 失效）。
+	if lineH > fc.inlineMaxH {
+		fc.inlineMaxH = lineH
 	}
 	return piece
 }
@@ -990,9 +1021,44 @@ func (e *Engine) inlineSize(b *Box) (float64, float64) {
 	if b.Node != nil && b.Node.Type == dom.TextNode {
 		return e.measure(b.Text, b.Style)
 	}
+	// 替换元素（SVG/canvas/img）不含文本子节点，其固有尺寸由 CSS 宽高或属性决定；
+	// 否则 inlineSize 会把 .brand 里的 SVG 图标算成 0 宽，导致相邻文本被错误断行。
+	if b.Node != nil && b.Node.Type == dom.ElementNode {
+		switch b.Node.Tag {
+		case "svg", "canvas", "img":
+			cc := css.ResolveCtx{FontSize: b.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600}
+			var w, h float64
+			if !b.Style.Width.IsAuto() {
+				w = b.Style.Width.Resolve(cc)
+			} else if b.Canvas != nil {
+				w = float64(b.Canvas.Width)
+			}
+			if !b.Style.Height.IsAuto() {
+				h = b.Style.Height.Resolve(cc)
+			} else if b.Canvas != nil {
+				h = float64(b.Canvas.Height)
+			}
+			if w > 0 || h > 0 {
+				return w, h
+			}
+		}
+	}
 	var w, h float64
-	for _, c := range b.Children {
+	gap := b.Style.ColumnGap.Resolve(css.ResolveCtx{FontSize: b.Style.FontSize, RootFontSize: 16})
+	isFlex := b.Display == "flex" || b.Display == "inline-flex"
+	for i, c := range b.Children {
 		cw, ch := e.inlineSize(c)
+		// 盒的固有宽度需计入子盒的边距/边框/内边距（子盒此时尚未布局，从样式解析）。
+		if c.Node != nil && c.Node.Type != dom.TextNode {
+			cc := css.ResolveCtx{FontSize: c.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600}
+			pad := c.Style.Padding.Resolve(cc)
+			mar := c.Style.Margin.Resolve(cc)
+			cw += pad.Left + pad.Right + mar.Left + mar.Right + c.Style.BorderWidth*2
+			ch += pad.Top + pad.Bottom + mar.Top + mar.Bottom + c.Style.BorderWidth*2
+		}
+		if isFlex && i > 0 {
+			w += gap
+		}
 		w += cw
 		if ch > h {
 			h = ch
@@ -1024,6 +1090,11 @@ func (e *Engine) measure(s string, st css.ComputedStyle) (float64, float64) {
 
 // finalizeBoxHeight 在内容布局完成后应用 aspect-ratio 与 min/max-height 约束。
 func (s *layoutSession) finalizeBoxHeight(b *Box, ctx css.ResolveCtx) {
+	// border-radius 百分比按盒自身短边解析（CSS Backgrounds L3 §5.5），
+	// 50% 即正圆；CSS 解析阶段无法预知盒尺寸，故在布局定稿时换算。
+	if b.Style.BorderRadiusPct > 0 {
+		b.BorderRadius = math.Min(b.Rect.W, b.Rect.H) * b.Style.BorderRadiusPct / 100
+	}
 	if b.Style.AspectRatio > 0 && b.Style.Height.IsAuto() && b.Rect.W > 0 {
 		b.Rect.H = b.Rect.W / b.Style.AspectRatio
 	}

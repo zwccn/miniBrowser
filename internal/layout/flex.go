@@ -295,11 +295,36 @@ func (s *layoutSession) intrinsicFlexSize(box *Box, c css.ResolveCtx, isRow bool
 		return w + mainExtra
 	}
 	itemCtx := c
-	itemCtx.ContainingW = containerW - pad.Left - pad.Right - bw*2
+	st := box.Style
+	itemCtx.FontSize = st.FontSize
+	itemCtx.ContainingW = containerW - pad.Left - pad.Right - bw*2 - mar.Left - mar.Right
+	// column flex 主轴（高度）测量须按交叉轴受 width/max-width 约束后的宽度断行，
+	// 否则 max-width:30ch 等多行文本会按容器全宽算成一行、低估主轴固有高度。
+	if !st.Width.IsAuto() {
+		w := st.Width.Resolve(itemCtx)
+		if st.BoxSizing == "border-box" {
+			w -= pad.Left + pad.Right + bw*2
+		}
+		if w < itemCtx.ContainingW {
+			itemCtx.ContainingW = w
+		}
+	}
+	if !st.MaxWidth.IsAuto() {
+		mw := st.MaxWidth.Resolve(itemCtx)
+		if st.BoxSizing == "border-box" {
+			mw -= pad.Left + pad.Right + bw*2
+		}
+		if mw < itemCtx.ContainingW {
+			itemCtx.ContainingW = mw
+		}
+	}
 	if itemCtx.ContainingW < 0 {
 		itemCtx.ContainingW = 0
 	}
+	// 测量性调用不得破坏原始 Children（文本断行会把文本节点替换为片段盒）。
+	savedChildren := box.Children
 	s.layoutBoxContent(box, 0, 0, itemCtx.ContainingW, viewportH, itemCtx, 0)
+	box.Children = savedChildren
 	return box.Rect.H + mainExtra
 }
 
@@ -311,17 +336,36 @@ func (s *layoutSession) flexCrossSize(it *flexItem, c css.ResolveCtx, isRow bool
 			return st.Height.Resolve(c), false
 		}
 		itemCtx := c
-		itemCtx.ContainingW = it.main - it.mar.Left - it.mar.Right - it.bw*2 - it.pad.Left - it.pad.Right
-		if itemCtx.ContainingW < 0 {
-			itemCtx.ContainingW = 0
+		measureW := it.main - it.mar.Left - it.mar.Right - it.bw*2 - it.pad.Left - it.pad.Right
+		// width:auto 且无 max-width 的 row flex 项，主轴宽由内容自然宽度决定；
+		// 测量交叉轴高度时以其固有宽度为上界，避免 it.main 估算偏差把子文本误判为换行
+		// （如 .clock 的占位符 --:--:-- 被误断成两行，撑高 .topbar）。
+		if st.Width.IsAuto() && st.MaxWidth.IsAuto() {
+			if nat, _ := s.inlineSize(it.box); nat > measureW {
+				measureW = nat
+			}
 		}
+		if measureW < 0 {
+			measureW = 0
+		}
+		itemCtx.ContainingW = measureW
+		savedChildren := it.box.Children
 		s.layoutBoxContent(it.box, 0, 0, itemCtx.ContainingW, viewportH, itemCtx, 0)
+		it.box.Children = savedChildren
 		return it.box.Rect.H, true
 	}
+	itemCtx := c
+	itemCtx.FontSize = st.FontSize // ch/em/ex 相对元素自身字体，而非父容器
 	if !st.Width.IsAuto() {
-		return st.Width.Resolve(c), false
+		return st.Width.Resolve(itemCtx), false
 	}
 	w, _ := s.inlineSize(it.box)
+	// column flex 交叉轴（水平）受 max-width 约束（如 max-width:30ch 触发中文换行）。
+	if !st.MaxWidth.IsAuto() {
+		if mw := st.MaxWidth.Resolve(itemCtx); mw < w {
+			w = mw
+		}
+	}
 	return w, true
 }
 

@@ -184,9 +184,10 @@ func clamp01(v float64) float64 {
 // Length 表示 CSS 长度值；Unit 为 "auto" 时由布局阶段决定。
 // Calc 非空时按多单位线性组合求值（CSS Values Level 4 calc()）。
 type Length struct {
-	Val  float64
-	Unit string // auto | calc | px | em | rem | % | vw | vh | pt
-	Calc []CalcTerm
+	Val   float64
+	Unit  string // auto | calc | clamp | px | em | rem | % | vw | vh | pt
+	Calc  []CalcTerm
+	Clamp []Length // clamp(min, val, max)：解析时保留三项，Resolve 时钳制
 }
 
 // ResolveCtx 是长度换算所需的上下文。
@@ -209,6 +210,10 @@ func (l Length) IsAuto() bool { return l.Unit == "auto" || l.Unit == "" }
 func (l Length) Resolve(c ResolveCtx) float64 {
 	if l.IsAuto() {
 		return 0
+	}
+	if len(l.Clamp) >= 3 {
+		lo, mid, hi := l.Clamp[0].Resolve(c), l.Clamp[1].Resolve(c), l.Clamp[2].Resolve(c)
+		return math.Max(lo, math.Min(mid, hi))
 	}
 	if len(l.Calc) > 0 {
 		sum := 0.0
@@ -248,6 +253,11 @@ func (l Length) resolveSingle(c ResolveCtx) float64 {
 		return l.Val * c.ViewportW / 100
 	case "vh", "svh", "lvh", "dvh":
 		return l.Val * c.ViewportH / 100
+	case "ch":
+		// 数字 "0" 的字形宽度，近似 0.54em（Chrome 实测比例）。
+		return l.Val * c.FontSize * 0.54
+	case "ex":
+		return l.Val * c.FontSize * 0.5
 	case "%":
 		return l.Val * c.ContainingW / 100
 	default:
@@ -264,6 +274,12 @@ func parseLength(s string) (Length, bool) {
 	if strings.HasPrefix(s, "calc(") {
 		if terms, ok := parseCalc(s); ok {
 			return Length{Unit: "calc", Calc: terms}, true
+		}
+		return Length{}, false
+	}
+	if strings.HasPrefix(s, "clamp(") {
+		if terms, ok := parseClamp(s); ok {
+			return Length{Unit: "clamp", Clamp: terms}, true
 		}
 		return Length{}, false
 	}
@@ -324,6 +340,14 @@ func parseLength(s string) (Length, bool) {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "vh"), 64)
 		return Length{Val: v, Unit: "vh"}, err == nil && v >= 0
 	}
+	if strings.HasSuffix(s, "ch") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "ch"), 64)
+		return Length{Val: v, Unit: "ch"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "ex") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "ex"), 64)
+		return Length{Val: v, Unit: "ex"}, err == nil && v >= 0
+	}
 	if strings.HasSuffix(s, "%") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
 		return Length{Val: v, Unit: "%"}, err == nil && v >= 0
@@ -332,6 +356,43 @@ func parseLength(s string) (Length, bool) {
 		return Px(0), true
 	}
 	return Length{}, false
+}
+
+// applyWebkitTextStroke 解析 -webkit-text-stroke 简写（<width> <color>，Chrome 109 支持）。
+func applyWebkitTextStroke(s *ComputedStyle, v string, c ResolveCtx) {
+	if strings.EqualFold(strings.TrimSpace(v), "none") {
+		s.TextStrokeWidth, s.HasTextStroke = 0, false
+		return
+	}
+	for _, f := range strings.Fields(v) {
+		if l, ok := parseLength(f); ok {
+			s.TextStrokeWidth = l.Resolve(c)
+			s.HasTextStroke = s.TextStrokeWidth > 0
+		} else if col, ok := ParseColor(f); ok {
+			s.TextStrokeColor = col
+		}
+	}
+}
+
+// parseClamp 解析 clamp(min, val, max)（CSS Values Level 4，Chrome 79+）。
+func parseClamp(s string) ([]Length, bool) {
+	end := matchingParen(s, len("clamp"))
+	if end != len(s)-1 {
+		return nil, false
+	}
+	parts := splitCommas(s[len("clamp(") : len(s)-1])
+	if len(parts) != 3 {
+		return nil, false
+	}
+	out := make([]Length, 0, 3)
+	for _, p := range parts {
+		l, ok := parseLength(p)
+		if !ok || l.IsAuto() {
+			return nil, false
+		}
+		out = append(out, l)
+	}
+	return out, true
 }
 
 func parseCSSFloat(s string) (float64, bool) {
@@ -408,8 +469,13 @@ type ComputedStyle struct {
 	BoxSizing       string // "content-box" | "border-box"
 	BorderWidth     float64
 	BorderStyle     string
-	BorderColor     Color
+	BorderColor        Color
+	BorderSideWidth    [4]float64 // 上右下左独立边框宽度；BorderSidesSet 为 true 时优先于 BorderWidth
+	BorderSideColor    [4]Color   // 上右下左独立边框颜色；BorderSideColorSet 为 true 时优先于 BorderColor
+	BorderSideColorSet bool
+	BorderSidesSet  bool
 	BorderRadius    float64
+	BorderRadiusPct float64 // border-radius 百分比值（如 50 表示 50%），>0 时按盒自身宽高解析
 	AspectRatio     float64 // width / height，0 表示 auto
 	LineHeight      float64 // 行高倍数
 	TextAlign       string // "left" | "center" | "right"
@@ -437,6 +503,10 @@ type ComputedStyle struct {
 	BackgroundLayers []BackgroundLayer // 多背景图层（CSS Backgrounds L3）
 	BackgroundClip   string            // border-box | padding-box | content-box
 	BackgroundOrigin string            // border-box | padding-box | content-box
+	MaskImage        BackgroundImage   // mask-image / -webkit-mask-image（径向遮罩）
+	TextStrokeWidth  float64           // -webkit-text-stroke-width
+	TextStrokeColor  Color             // -webkit-text-stroke-color
+	HasTextStroke    bool
 	OutlineStyle    string
 	OutlineWidth    float64
 	OutlineColor    Color
@@ -786,6 +856,19 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			} else if col, ok := ParseColor(v); ok {
 				s.BackgroundColor = col
 			}
+		case "mask-image", "-webkit-mask-image":
+			s.MaskImage = ParseBackgroundImage(v)
+		case "-webkit-text-stroke":
+			applyWebkitTextStroke(s, v, ctx)
+		case "-webkit-text-stroke-width":
+			if l, ok := parseLength(v); ok {
+				s.TextStrokeWidth = l.Resolve(ctx)
+				s.HasTextStroke = s.TextStrokeWidth > 0
+			}
+		case "-webkit-text-stroke-color":
+			if col, ok := ParseColor(v); ok {
+				s.TextStrokeColor = col
+			}
 		case "font-size":
 			if f, ok := parseFontSize(v, ctx); ok {
 				s.FontSize = f
@@ -879,6 +962,8 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			}
 		case "border":
 			applyBorderShorthand(s, v)
+		case "border-top", "border-right", "border-bottom", "border-left":
+			applyBorderSide(s, d.Property, v, ctx)
 		case "border-width":
 			if l, ok := parseLength(strings.Fields(v)[0]); ok {
 				s.BorderWidth = l.Resolve(ctx)
@@ -893,10 +978,37 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 		case "border-color":
 			if col, ok := ParseColor(v); ok {
 				s.BorderColor = col
+				s.BorderSideColorSet = false
+			}
+		case "border-top-color", "border-right-color", "border-bottom-color", "border-left-color":
+			if col, ok := ParseColor(v); ok {
+				if !s.BorderSideColorSet {
+					s.BorderSideColor = [4]Color{s.BorderColor, s.BorderColor, s.BorderColor, s.BorderColor}
+					s.BorderSideColorSet = true
+				}
+				switch d.Property {
+				case "border-top-color":
+					s.BorderSideColor[0] = col
+				case "border-right-color":
+					s.BorderSideColor[1] = col
+				case "border-bottom-color":
+					s.BorderSideColor[2] = col
+				case "border-left-color":
+					s.BorderSideColor[3] = col
+				}
 			}
 		case "border-radius":
-			if l, ok := parseLength(strings.Fields(v)[0]); ok {
-				s.BorderRadius = l.Resolve(ctx)
+			first := strings.Fields(v)
+			if len(first) > 0 {
+				if strings.HasSuffix(first[0], "%") {
+					if pct, err := strconv.ParseFloat(strings.TrimSuffix(first[0], "%"), 64); err == nil && pct >= 0 {
+						s.BorderRadiusPct = pct
+						s.BorderRadius = 0
+					}
+				} else if l, ok := parseLength(first[0]); ok {
+					s.BorderRadius = l.Resolve(ctx)
+					s.BorderRadiusPct = 0
+				}
 			}
 		case "table-layout":
 			switch strings.ToLower(strings.TrimSpace(v)) {
@@ -1026,6 +1138,51 @@ func applyBorderShorthand(s *ComputedStyle, v string) {
 	}
 	if s.BorderWidth > 0 && s.BorderStyle == "none" {
 		s.BorderStyle = "solid"
+	}
+	// 简写会重置四边为统一宽度/颜色，清除之前单边设置。
+	s.BorderSideWidth = [4]float64{s.BorderWidth, s.BorderWidth, s.BorderWidth, s.BorderWidth}
+	s.BorderSidesSet = false
+	s.BorderSideColor = [4]Color{s.BorderColor, s.BorderColor, s.BorderColor, s.BorderColor}
+	s.BorderSideColorSet = false
+}
+
+// applyBorderSide 解析 border-top/right/bottom/left 单边属性（含 0 / none 隐藏某边）。
+func applyBorderSide(s *ComputedStyle, prop, v string, ctx ResolveCtx) {
+	idx := 0
+	switch prop {
+	case "border-top":
+		idx = 0
+	case "border-right":
+		idx = 1
+	case "border-bottom":
+		idx = 2
+	case "border-left":
+		idx = 3
+	}
+	if !s.BorderSidesSet {
+		w := s.BorderWidth
+		s.BorderSideWidth = [4]float64{w, w, w, w}
+		s.BorderSidesSet = true
+	}
+	if !s.BorderSideColorSet {
+		s.BorderSideColor = [4]Color{s.BorderColor, s.BorderColor, s.BorderColor, s.BorderColor}
+		s.BorderSideColorSet = true
+	}
+	for _, f := range strings.Fields(v) {
+		low := strings.ToLower(f)
+		if validBorderStyle(low) {
+			if low == "none" || low == "hidden" {
+				s.BorderSideWidth[idx] = 0
+			}
+			continue
+		}
+		if col, ok := ParseColor(f); ok {
+			s.BorderSideColor[idx] = col
+			continue
+		}
+		if l, ok := parseLength(f); ok {
+			s.BorderSideWidth[idx] = l.Resolve(ctx)
+		}
 	}
 }
 

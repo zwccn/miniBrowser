@@ -190,6 +190,9 @@ func inheritForPseudo(host ComputedStyle) ComputedStyle {
 	s.WordBreak = host.WordBreak
 	s.OverflowWrap = host.OverflowWrap
 	s.TextShadows = host.TextShadows
+	s.TextStrokeWidth = host.TextStrokeWidth
+	s.TextStrokeColor = host.TextStrokeColor
+	s.HasTextStroke = host.HasTextStroke
 	s.Cursor = host.Cursor
 	return s
 }

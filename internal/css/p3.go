@@ -24,6 +24,34 @@ func applyP3Property(s *ComputedStyle, prop, raw string, ctx ResolveCtx) {
 		case "visible", "hidden", "auto", "scroll":
 			s.Overflow = v
 		}
+	case "inset":
+		// inset 是 top/right/bottom/left 的简写（CSS Positioned Layout L3），
+		// 遵循 1/2/3/4 值规则，允许负值（如 inset:-26px 扩展绝对定位盒）。
+		fields := strings.Fields(v)
+		if len(fields) >= 1 && len(fields) <= 4 {
+			var ls []Length
+			ok := true
+			for _, f := range fields {
+				l, good := parseSignedLength(f)
+				if !good {
+					ok = false
+					break
+				}
+				ls = append(ls, l)
+			}
+			if ok {
+				switch len(ls) {
+				case 1:
+					s.Top, s.Right, s.Bottom, s.Left = ls[0], ls[0], ls[0], ls[0]
+				case 2:
+					s.Top, s.Right, s.Bottom, s.Left = ls[0], ls[1], ls[0], ls[1]
+				case 3:
+					s.Top, s.Right, s.Bottom, s.Left = ls[0], ls[1], ls[2], ls[1]
+				case 4:
+					s.Top, s.Right, s.Bottom, s.Left = ls[0], ls[1], ls[2], ls[3]
+				}
+			}
+		}
 	case "top", "right", "bottom", "left":
 		if l, ok := parseSignedLength(v); ok {
 			switch prop {

@@ -70,9 +70,17 @@ type Command struct {
 	OutlineOffset    float64
 	OutlineColor     css.Color
 	OutlineStyle     string
+	BorderStyle      string     // "dashed" | "dotted" | "solid" | ...
+	BorderColors     [4]css.Color // 上右下左独立边框颜色
+	BorderMultiColor bool       // true 时按 BorderColors 逐边绘制
 	BackgroundKind   string // "none" | "url" | "linear-gradient" | "conic-gradient"
 	BackgroundGrad   *css.LinearGradient
 	BgConic          *css.ConicGradient
+	BgRadial         *css.RadialGradient
+	MaskRadial       *css.RadialGradient // mask-image: radial-gradient(...)
+	TextStrokeWidth  float64
+	TextStrokeColor  css.Color
+	HasTextStroke    bool
 	BgClipRect       *Rect // background-clip 区域（nil 表示不额外裁剪）
 	BackgroundSize   css.BackgroundSize
 	BackgroundPos    css.BackgroundPosition
@@ -247,13 +255,14 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			SubOrder:   bgSub,
 		})
 	}
-	// 背景色（含 padding 与 border 区）
+	// 背景色（含 padding 与 border 区），须遵守 border-radius 圆角裁剪。
 	bg := withOpacity(b.Style.BackgroundColor, opacity)
 	if bg.A > 0 {
 		*cmds = append(*cmds, Command{
 			Kind:       CmdRect,
 			Rect:       bgRect,
 			Color:      bg,
+			Radius:     b.BorderRadius,
 			Opacity:    opacity,
 			ZIndex:     z,
 			PaintOrder: order,
@@ -296,10 +305,13 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 				BackgroundKind:   layer.Image.Kind,
 				BackgroundGrad:   layer.Image.Gradient,
 				BgConic:          layer.Image.Conic,
+				BgRadial:         layer.Image.Radial,
+				MaskRadial:       b.Style.MaskImage.Radial,
 				BgClipRect:       clipRect,
 				BackgroundSize:   layer.Size,
 				BackgroundPos:    layer.Pos,
 				BackgroundRepeat: layer.Repeat,
+				Radius:           b.BorderRadius,
 				Opacity:          opacity,
 				ZIndex:           z,
 				PaintOrder:       order,
@@ -335,23 +347,56 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 				SubOrder:   bgSub,
 			})
 		}
-	} else if b.BorderWidth > 0 && b.Style.BorderStyle != "none" && opacity > 0 {
-		*cmds = append(*cmds, Command{
-			Kind: CmdBorder,
-			Rect: Rect{
-				X: b.Rect.X - b.Padding.Left - b.BorderWidth/2,
-				Y: b.Rect.Y - b.Padding.Top - b.BorderWidth/2,
-				W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth,
-				H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth,
-			},
-			Color:      withOpacity(b.Style.BorderColor, opacity),
-			LineWidth:  b.BorderWidth,
-			Radius:     b.BorderRadius,
-			Opacity:    opacity,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   bgSub,
-		})
+	} else if b.Style.BorderStyle != "none" && opacity > 0 {
+		sides := b.Style.BorderSideWidth
+		if !b.Style.BorderSidesSet {
+			sides = [4]float64{b.BorderWidth, b.BorderWidth, b.BorderWidth, b.BorderWidth}
+		}
+		if b.Style.BorderSidesSet && (sides[0] != sides[1] || sides[0] != sides[2] || sides[0] != sides[3]) {
+			// 四边宽度不等（含单边为 0 的 HUD 四角 L 形）：逐边绘制填充条。
+			col := withOpacity(b.Style.BorderColor, opacity)
+			bx, by, bw, bh := bgRect.X, bgRect.Y, bgRect.W, bgRect.H
+			edges := []Rect{
+				{X: bx, Y: by, W: bw, H: sides[0]},
+				{X: bx + bw - sides[1], Y: by, W: sides[1], H: bh},
+				{X: bx, Y: by + bh - sides[2], W: bw, H: sides[2]},
+				{X: bx, Y: by, W: sides[3], H: bh},
+			}
+			for _, er := range edges {
+				if er.W <= 0 || er.H <= 0 {
+					continue
+				}
+				*cmds = append(*cmds, Command{
+					Kind: CmdRect, Rect: er, Color: col, Opacity: opacity,
+					ZIndex: z, PaintOrder: order, SubOrder: bgSub,
+				})
+			}
+		} else if b.BorderWidth > 0 {
+			bc := Command{
+				Kind: CmdBorder,
+				Rect: Rect{
+					X: b.Rect.X - b.Padding.Left - b.BorderWidth/2,
+					Y: b.Rect.Y - b.Padding.Top - b.BorderWidth/2,
+					W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth,
+					H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth,
+				},
+				Color:      withOpacity(b.Style.BorderColor, opacity),
+				LineWidth:  b.BorderWidth,
+				Radius:     b.BorderRadius,
+				BorderStyle: b.Style.BorderStyle,
+				Opacity:    opacity,
+				ZIndex:     z,
+				PaintOrder: order,
+				SubOrder:   bgSub,
+			}
+			if b.Style.BorderSideColorSet {
+				bc.BorderMultiColor = true
+				for i := 0; i < 4; i++ {
+					bc.BorderColors[i] = withOpacity(b.Style.BorderSideColor[i], opacity)
+				}
+			}
+			*cmds = append(*cmds, bc)
+		}
 	}
 	// outline（不占布局空间，绘制于边框之外）
 	if b.Style.OutlineStyle != "none" && b.Style.OutlineWidth > 0 && opacity > 0 {
@@ -372,6 +417,18 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			ZIndex:     z,
 			PaintOrder: order,
 			SubOrder:   bgSub,
+		})
+	}
+	// 内联 SVG：按 viewBox 与盒尺寸生成 Canvas 2D 绘图命令
+	if b.Node != nil && b.Node.Tag == "svg" && b.Rect.W > 0 && b.Rect.H > 0 && opacity > 0 {
+		surf := BuildSVG(b.Node, b.Rect.W, b.Rect.H, withOpacity(b.Style.Color, opacity))
+		*cmds = append(*cmds, Command{
+			Kind: CmdCanvas, Canvas: surf,
+			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
 		})
 	}
 	// 替换元素图片
@@ -447,8 +504,8 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			SubOrder:   fgSub,
 		})
 	}
-	// 文本节点
-	if b.Text != "" && b.Style.Color.A > 0 {
+	// 文本节点（color:transparent 但带 -webkit-text-stroke 时仍需绘制描边）
+	if b.Text != "" && (b.Style.Color.A > 0 || b.Style.HasTextStroke) {
 		col := withOpacity(b.Style.Color, opacity)
 		if len(b.Style.TextShadows) > 0 {
 			*cmds = append(*cmds, Command{
@@ -480,6 +537,9 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			LetterSpacing: b.Style.LetterSpacing.Resolve(css.ResolveCtx{
 				FontSize: b.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
 			}),
+			TextStrokeWidth: b.Style.TextStrokeWidth,
+			TextStrokeColor: withOpacity(b.Style.TextStrokeColor, opacity),
+			HasTextStroke:   b.Style.HasTextStroke,
 			Opacity:    opacity,
 			ZIndex:     z,
 			PaintOrder: order,

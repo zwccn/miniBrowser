@@ -3,6 +3,9 @@ package render
 
 import (
 	"image"
+	"image/color"
+	"image/draw"
+	"math"
 	"sync"
 
 	"github.com/gogpu/gg"
@@ -50,6 +53,11 @@ func drawSurface(cc *gg.Context, s *canvas.Surface, fonts *FontBook) {
 			col, gradID = c.Stroke, c.StrokeGrad
 		}
 		rgba := gg.RGBA{R: col.R, G: col.G, B: col.B, A: clamp01(col.A * c.Alpha)}
+		// 亚像素细线 + 低 alpha（如节点网络 rgba(...,0.025)）在 8bit 预乘合成中
+		// 会被量化抹去，轻微 gamma 提升以贴近 Chrome 的抗锯齿观感。
+		if forStroke && gradID == 0 && c.LineWidth > 0 && c.LineWidth <= 1.2 && rgba.A > 0 && rgba.A < 0.3 {
+			rgba.A = math.Pow(rgba.A, 0.55)
+		}
 		if g := makeGradient(s, gradID, c.Alpha); g != nil {
 			if forStroke {
 				cc.SetStrokeBrush(g)
@@ -82,9 +90,29 @@ func drawSurface(cc *gg.Context, s *canvas.Surface, fonts *FontBook) {
 			cc.DrawRectangle(c.X, c.Y, c.W, c.H)
 			_ = cc.Stroke()
 		case canvas.OpClearRect:
-			cc.SetFillBrush(gg.Solid(gg.RGBA{0, 0, 0, 0}))
-			cc.DrawRectangle(c.X, c.Y, c.W, c.H)
-			_ = cc.Fill()
+			// 局部 clearRect：source-over 透明填充无法擦除已有像素，直接清零目标矩形。
+			// 全屏 clearRect 已在 JS 层丢弃历史命令，这里覆盖局部及变换后的情形。
+			r := image.Rect(int(math.Floor(c.X)), int(math.Floor(c.Y)),
+				int(math.Ceil(c.X+c.W)), int(math.Ceil(c.Y+c.H)))
+			if c.HasMatrix {
+				m := c.Matrix
+				tx := func(px, py float64) (float64, float64) {
+					return m[0]*px + m[2]*py + m[4], m[1]*px + m[3]*py + m[5]
+				}
+				x0, y0 := tx(c.X, c.Y)
+				x1, y1 := tx(c.X+c.W, c.Y)
+				x2, y2 := tx(c.X, c.Y+c.H)
+				x3, y3 := tx(c.X+c.W, c.Y+c.H)
+				r = image.Rect(
+					int(math.Floor(math.Min(math.Min(x0, x1), math.Min(x2, x3)))),
+					int(math.Floor(math.Min(math.Min(y0, y1), math.Min(y2, y3)))),
+					int(math.Ceil(math.Max(math.Max(x0, x1), math.Max(x2, x3)))),
+					int(math.Ceil(math.Max(math.Max(y0, y1), math.Max(y2, y3)))),
+				)
+			}
+			if img, ok := cc.Image().(*image.RGBA); ok {
+				draw.Draw(img, r.Intersect(img.Bounds()), &image.Uniform{color.RGBA{}}, image.Point{}, draw.Src)
+			}
 		case canvas.OpBeginPath:
 			cc.ClearPath()
 		case canvas.OpMoveTo:

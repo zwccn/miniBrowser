@@ -122,6 +122,26 @@ func (fb *FontBook) FaceStyledFamily(size float64, bold, italic, mono bool, fami
 	return f
 }
 
+// FacePlain 返回不带 CJK 回退链（MultiFace）的单一字体 Face。
+// gg 的矢量描边 StrokeString 需要 face.Source() 非空，而 MultiFace 无 Source，
+// 故 -webkit-text-stroke 描边必须使用本方法返回的 Face。
+func (fb *FontBook) FacePlain(size float64, bold, italic, mono bool, family string) text.Face {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	family = normalizeFamily(family)
+	if size < 1 {
+		size = 1
+	}
+	src := fb.customFace(family, bold, italic)
+	if src == nil {
+		src = fb.sources[fontKey{bold, italic, mono}]
+	}
+	if src == nil {
+		src = fb.sources[fontKey{false, false, false}]
+	}
+	return src.Face(size)
+}
+
 // RegisterFontFace 注册一条 @font-face 字体字节数据（TTF/OTF/TTC）。
 func (fb *FontBook) RegisterFontFace(data []byte, family string, weight int, italic bool) error {
 	src, err := text.NewFontSource(data)
@@ -349,13 +369,7 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			cc.DrawLine(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X+cmd.Rect.W, cmd.Rect.Y)
 			_ = cc.Stroke()
 		case paint.CmdBorder:
-			cc.SetLineWidth(cmd.LineWidth)
-			if cmd.Radius > 0 {
-				cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
-			} else {
-				cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
-			}
-			_ = cc.Stroke()
+			drawBorder(cc, cmd)
 		case paint.CmdImage:
 			if cmd.Image != nil && cmd.Rect.W > 0 && cmd.Rect.H > 0 {
 				buf := gg.ImageBufFromImage(applyFilterImage(cmd.Image, cmd.Filter))
