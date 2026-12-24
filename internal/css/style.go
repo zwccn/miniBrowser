@@ -445,6 +445,13 @@ type ComputedStyle struct {
 	// CSS 2.1 §11.1.1 Overflow（非继承）
 	Overflow string // "visible" | "hidden" | "auto" | "scroll"
 
+	// CSS Scroll Snap Module Level 1（P7-B）
+	ScrollBehavior  string // "auto" | "smooth"
+	ScrollSnapType  string // "none" | "x|y|both proximity|mandatory"
+	ScrollSnapAlign string // "none" | "start" | "center" | "end"
+	ScrollPadding   Rect   // 滚动容器吸附内边距
+	ScrollMargin    Rect   // 目标元素滚动外边距
+
 	// P7-B 伪元素与表单占位符
 	PseudoContent       string // ::before / ::after 的 content 文本
 	PlaceholderColor    Color  // ::placeholder 颜色
@@ -486,6 +493,9 @@ func DefaultStyle() ComputedStyle {
 		TableLayout:    "auto",
 		BorderCollapse: "separate",
 		Overflow:       "visible",
+		ScrollBehavior: "auto",
+		ScrollSnapType: "none",
+		ScrollSnapAlign: "none",
 		TextOverflow:   "clip",
 		TextTransform:  "none",
 		WordBreak:      "normal",

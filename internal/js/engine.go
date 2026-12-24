@@ -57,6 +57,9 @@ type MoeEngine struct {
 
 	Store   StorageBackend          // 可选：localStorage / cookie 持久化后端
 	cookies map[string]cookieEntry // document.cookie 内存表
+
+	observers  []*observerState   // P7-B：Mutation / Resize / Intersection Observer
+	smoothJobs []*smoothScrollJob // P7-B：scroll-behavior: smooth 插值任务
 }
 
 // NewMoeEngine 创建引擎并注入 document / window / console 全局对象。
@@ -82,6 +85,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.installWindowAPI(winObj)
 	e.installEventConstructor(winObj)
 	e.installStorageAPI(winObj, docObj)
+	e.installObservers(winObj)
 	return e
 }
 
@@ -125,6 +129,7 @@ func (e *MoeEngine) ExecNamed(name, source string) (string, error) {
 		e.report(err)
 		return "", err
 	}
+	e.FlushObservers()
 	return res.String(), nil
 }
 

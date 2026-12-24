@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-B · Observers 与滚动行为</title>
+<style>
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; padding: 14px; font-family: "Segoe UI", sans-serif; background: #f2f5fa; color: #1b2430; }
+  h1 { font-size: 19px; margin: 0 0 10px; }
+  .row { display: flex; gap: 12px; margin-bottom: 12px; }
+  .card { flex: 1; border: 1px solid #cfd8e8; border-radius: 8px; background: #fff; padding: 10px; }
+  .card h2 { margin: 0 0 6px; font-size: 13px; }
+  #log { font-family: monospace; font-size: 11px; white-space: pre-wrap; min-height: 52px; color: #265; }
+  button { padding: 4px 10px; margin: 2px 4px 2px 0; cursor: pointer; }
+  #snap { height: 120px; overflow: auto; scroll-snap-type: y mandatory; scroll-padding-top: 8px; border: 2px solid #7b8db5; border-radius: 6px; }
+  .page { height: 120px; scroll-snap-align: start; padding: 8px; border-bottom: 1px dashed #d7e0ef; }
+  .page:nth-child(1) { background: #e7f5ff; }
+  .page:nth-child(2) { background: #fff4e6; }
+  .page:nth-child(3) { background: #e6fcf5; }
+  #target { margin-top: 24px; scroll-margin-top: 30px; }
+</style>
+</head>
+<body>
+<h1>P7-B · Observers 与滚动行为</h1>
+<div class="row">
+  <div class="card">
+    <h2>MutationObserver / ResizeObserver</h2>
+    <div id="log">waiting...</div>
+    <button id="add">添加节点</button>
+    <button id="grow">放大 #box</button>
+    <div id="box" style="width: 80px; height: 24px; background: #74c0fc; margin-top: 6px;"></div>
+  </div>
+  <div class="card">
+    <h2>IntersectionObserver</h2>
+    <div id="io">waiting...</div>
+    <button id="jump">scrollIntoView(#target)</button>
+  </div>
+</div>
+<div class="card" style="margin-bottom: 12px;">
+  <h2>scroll-snap-type: y mandatory + scroll-padding</h2>
+  <div id="snap">
+    <div class="page">第 1 屏（吸附起点）</div>
+    <div class="page">第 2 屏（吸附起点）</div>
+    <div class="page">第 3 屏（吸附起点）</div>
+  </div>
+</div>
+<div id="target" style="height: 40px; background: #ffd8a8;">scroll-margin-top: 30px 的目标</div>
+<div style="height: 200px;"></div>
+<script>
+  var log = [];
+  var box = document.getElementById('box');
+  new MutationObserver(function (records) {
+    log.push('mutation:' + records[0].type + ':' + records[0].addedNodes.length);
+    document.getElementById('log').textContent = log.join(' | ');
+  }).observe(box, {childList: true, attributes: true, attributeOldValue: true});
+  new ResizeObserver(function (entries) {
+    log.push('resize:' + entries[0].borderBoxSize[0].inlineSize);
+    document.getElementById('log').textContent = log.join(' | ');
+  }).observe(box);
+  new IntersectionObserver(function (entries) {
+    document.getElementById('io').textContent =
+      'isIntersecting=' + entries[0].isIntersecting + ' ratio=' + entries[0].intersectionRatio;
+  }, {threshold: 0.5}).observe(document.getElementById('target'));
+  document.getElementById('add').addEventListener('click', function () {
+    box.appendChild(document.createElement('span'));
+  });
+  document.getElementById('grow').addEventListener('click', function () {
+    box.style.width = '160px';
+  });
+  document.getElementById('jump').addEventListener('click', function () {
+    document.getElementById('target').scrollIntoView();
+  });
+</script>
+</body>
+</html>

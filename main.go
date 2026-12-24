@@ -364,6 +364,10 @@ func main() {
 	rebuild := func(w, h int) {
 		pageCmds = pipeline(w, h)
 		dirty = false
+		// 布局已就绪，投递 ResizeObserver / IntersectionObserver / MutationObserver 回调。
+		if cur != nil {
+			cur.engine.FlushObservers()
+		}
 	}
 	refreshCommands := func(winWidth, totalH int) {
 		cmds := make([]paint.Command, len(pageCmds))
@@ -456,6 +460,9 @@ func main() {
 			}
 			if cur != nil && cur.engine.RunDueTimers() > 0 {
 				dirty = true
+			}
+			if cur != nil {
+				cur.engine.FlushObservers()
 			}
 			if pendingNav != "" {
 				target := pendingNav

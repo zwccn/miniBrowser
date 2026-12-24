@@ -62,11 +62,24 @@ func (n *Node) ClassList() []string {
 	return strings.Fields(raw)
 }
 
+// MutationRecord 描述一次 DOM 变更（供 MutationObserver 使用）。
+type MutationRecord struct {
+	Type          string // "attributes" | "childList" | "characterData"
+	Target        *Node
+	AttributeName string
+	OldValue      string
+	HasOldValue   bool
+	Added         []*Node
+	Removed       []*Node
+}
+
 // Document 持有一棵完整 DOM 树。
 type Document struct {
-	Root     *Node // <html> 元素
-	Revision uint64 // 每次 DOM 变更自增，供渲染层判断是否需要重排
-	OnDirty  func() // DOM 变更回调，用于触发下一帧重排重绘
+	Root      *Node // <html> 元素
+	Revision  uint64 // 每次 DOM 变更自增，供渲染层判断是否需要重排
+	OnDirty   func() // DOM 变更回调，用于触发下一帧重排重绘
+	Mutations []MutationRecord // 待投递的 DOM 变更记录（由 MutationObserver 消费）
+	muteMutations bool         // ReplaceChild 内部合并记录时使用
 }
 
 // MarkDirty 标记文档已变更并通知宿主。
@@ -75,6 +88,19 @@ func (d *Document) MarkDirty() {
 	if d.OnDirty != nil {
 		d.OnDirty()
 	}
+}
+
+func (d *Document) recordMutation(r MutationRecord) {
+	if !d.muteMutations {
+		d.Mutations = append(d.Mutations, r)
+	}
+}
+
+// TakeMutations 取出并清空待投递的 DOM 变更记录。
+func (d *Document) TakeMutations() []MutationRecord {
+	out := d.Mutations
+	d.Mutations = nil
+	return out
 }
 
 // Parse 从 HTML 字符串构建 DOM 树。

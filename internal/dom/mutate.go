@@ -58,7 +58,15 @@ func (d *Document) SetTextContent(n *Node, text string) {
 	if n == nil || n.Type != ElementNode {
 		return
 	}
+	old := n.TextContent()
+	removed := append([]*Node(nil), n.Children...)
+	var added []*Node
 	setTextChildren(n, text)
+	added = append(added, n.Children...)
+	d.recordMutation(MutationRecord{
+		Type: "characterData", Target: n, OldValue: old, HasOldValue: true,
+		Added: added, Removed: removed,
+	})
 	d.MarkDirty()
 }
 
@@ -82,12 +90,17 @@ func (d *Document) SetInnerHTML(n *Node, src string) error {
 		hn.AppendChild(child)
 	}
 	// 从更新后的 htmlNode 重建本节点的 Node 子树
+	removed := append([]*Node(nil), n.Children...)
 	n.Children = nil
 	for c := hn.FirstChild; c != nil; c = c.NextSibling {
 		if built := build(c, n); built != nil {
 			n.Children = append(n.Children, built)
 		}
 	}
+	d.recordMutation(MutationRecord{
+		Type: "childList", Target: n,
+		Added: append([]*Node(nil), n.Children...), Removed: removed,
+	})
 	d.MarkDirty()
 	return nil
 }
@@ -98,6 +111,7 @@ func (d *Document) SetAttribute(n *Node, key, value string) {
 		return
 	}
 	key = strings.ToLower(key)
+	old, existed := n.Attr[key]
 	if n.Attr == nil {
 		n.Attr = make(map[string]string)
 	}
@@ -106,11 +120,23 @@ func (d *Document) SetAttribute(n *Node, key, value string) {
 		for i := range hn.Attr {
 			if strings.ToLower(hn.Attr[i].Key) == key {
 				hn.Attr[i].Val = value
+				if !existed || old != value {
+					d.recordMutation(MutationRecord{
+						Type: "attributes", Target: n, AttributeName: key,
+						OldValue: old, HasOldValue: existed,
+					})
+				}
 				d.MarkDirty()
 				return
 			}
 		}
 		hn.Attr = append(hn.Attr, html.Attribute{Key: key, Val: value})
+	}
+	if !existed || old != value {
+		d.recordMutation(MutationRecord{
+			Type: "attributes", Target: n, AttributeName: key,
+			OldValue: old, HasOldValue: existed,
+		})
 	}
 	d.MarkDirty()
 }
@@ -211,6 +237,7 @@ func (d *Document) AppendChild(parent, child *Node) error {
 	if child.Type == ElementNode && child.htmlNode != nil && parent.htmlNode != nil {
 		parent.htmlNode.AppendChild(child.htmlNode)
 	}
+	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Added: []*Node{child}})
 	d.MarkDirty()
 	return nil
 }
@@ -249,6 +276,7 @@ func (d *Document) InsertBefore(parent, child, ref *Node) error {
 	if child.Type == ElementNode && child.htmlNode != nil && parent.htmlNode != nil {
 		parent.htmlNode.InsertBefore(child.htmlNode, htmlNodeAt(parent, idx))
 	}
+	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Added: []*Node{child}})
 	d.MarkDirty()
 	return nil
 }
@@ -283,10 +311,19 @@ func (d *Document) ReplaceChild(parent, newChild, oldChild *Node) (*Node, error)
 	if newChild == parent || isAncestor(newChild, parent) {
 		return nil, errors.New("replaceChild: 不能插入自身或祖先")
 	}
-	if err := d.InsertBefore(parent, newChild, oldChild); err != nil {
+	d.muteMutations = true
+	err := d.InsertBefore(parent, newChild, oldChild)
+	if err == nil {
+		d.RemoveChild(parent, oldChild)
+	}
+	d.muteMutations = false
+	if err != nil {
 		return nil, err
 	}
-	d.RemoveChild(parent, oldChild)
+	d.recordMutation(MutationRecord{
+		Type: "childList", Target: parent,
+		Added: []*Node{newChild}, Removed: []*Node{oldChild},
+	})
 	return oldChild, nil
 }
 
@@ -305,6 +342,7 @@ func (d *Document) RemoveChild(parent, child *Node) {
 	if child.htmlNode != nil && parent.htmlNode != nil {
 		parent.htmlNode.RemoveChild(child.htmlNode)
 	}
+	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Removed: []*Node{child}})
 	d.MarkDirty()
 }
 
@@ -323,6 +361,7 @@ func (d *Document) RemoveAttribute(n *Node, key string) {
 		return
 	}
 	key = strings.ToLower(key)
+	old, existed := n.Attr[key]
 	delete(n.Attr, key)
 	if hn := n.htmlNode; hn != nil {
 		for i := range hn.Attr {
@@ -331,6 +370,12 @@ func (d *Document) RemoveAttribute(n *Node, key string) {
 				break
 			}
 		}
+	}
+	if existed {
+		d.recordMutation(MutationRecord{
+			Type: "attributes", Target: n, AttributeName: key,
+			OldValue: old, HasOldValue: true,
+		})
 	}
 	d.MarkDirty()
 }

@@ -5,6 +5,7 @@ package event
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 
 	"gobrowser/internal/css"
@@ -74,6 +75,7 @@ type Dispatcher struct {
 	OnLinkClick     func(href string) // 可选：<a href> 点击导航钩子
 	OnScroll        func(*dom.Node)   // 可选：滚动发生时通知 JS 派发 scroll 事件
 	OnInvalid       func(*dom.Node)   // 可选：表单校验失败时通知宿主
+	OnSmoothScroll  func(*dom.Node, float64, float64) // 可选：scroll-behavior: smooth 的插值滚动钩子
 	OpenSelect      *dom.Node         // 当前展开的 <select> 下拉菜单
 	defaultValues   map[*dom.Node]string
 	customValidity  map[*dom.Node]string
@@ -592,6 +594,7 @@ func (d *Dispatcher) SetScroll(n *dom.Node, x, y float64) bool {
 	if y > maxY {
 		y = maxY
 	}
+	x, y = d.applyScrollSnap(n, x, y, maxX, maxY)
 	if x == n.ScrollX && y == n.ScrollY {
 		return false
 	}
@@ -604,6 +607,101 @@ func (d *Dispatcher) SetScroll(n *dom.Node, x, y float64) bool {
 		d.OnScroll(n)
 	}
 	return true
+}
+
+// ScrollTo 按 scroll-behavior 执行程序化滚动（smooth 时交由 OnSmoothScroll 插值）。
+func (d *Dispatcher) ScrollTo(n *dom.Node, x, y float64) bool {
+	if n == nil {
+		return false
+	}
+	maxX, maxY := d.ScrollRange(n)
+	x = clampFloat(x, 0, maxX)
+	y = clampFloat(y, 0, maxY)
+	if b := d.boxByNode[n]; b != nil && b.Style.ScrollBehavior == "smooth" && d.OnSmoothScroll != nil {
+		if x == n.ScrollX && y == n.ScrollY {
+			return false
+		}
+		d.OnSmoothScroll(n, x, y)
+		return true
+	}
+	return d.SetScroll(n, x, y)
+}
+
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// applyScrollSnap 按 CSS Scroll Snap 规范将滚动偏移吸附到最近的子元素吸附点。
+func (d *Dispatcher) applyScrollSnap(n *dom.Node, x, y, maxX, maxY float64) (float64, float64) {
+	b := d.boxByNode[n]
+	if b == nil || b.Style.ScrollSnapType == "none" {
+		return x, y
+	}
+	parts := strings.Fields(strings.ToLower(b.Style.ScrollSnapType))
+	if len(parts) == 0 {
+		return x, y
+	}
+	axis, strict := parts[0], "proximity"
+	if len(parts) > 1 {
+		strict = parts[1]
+	}
+	clientW, clientH := b.ClientW, b.ClientH
+	if b.Clip != nil {
+		clientW, clientH = b.Clip.W, b.Clip.H
+	}
+	threshX, threshY := math.Inf(1), math.Inf(1)
+	if strict != "mandatory" {
+		threshX, threshY = clientW*0.25, clientH*0.25
+	}
+	bestX, bestY := x, y
+	distX, distY := threshX, threshY
+	for _, child := range b.Children {
+		align := child.Style.ScrollSnapAlign
+		if align == "none" {
+			continue
+		}
+		w := child.Rect.W + child.Padding.Left + child.Padding.Right + child.BorderWidth*2
+		h := child.Rect.H + child.Padding.Top + child.Padding.Bottom + child.BorderWidth*2
+		ox := child.Rect.X - b.Rect.X - child.Padding.Left - child.BorderWidth
+		oy := child.Rect.Y - b.Rect.Y - child.Padding.Top - child.BorderWidth
+		if axis == "x" || axis == "both" {
+			var target float64
+			switch align {
+			case "start":
+				target = ox - b.Style.ScrollPadding.Left
+			case "center":
+				target = ox + w/2 - clientW/2
+			case "end":
+				target = ox + w - clientW + b.Style.ScrollPadding.Right
+			}
+			target = clampFloat(target, 0, maxX)
+			if diff := math.Abs(target - x); diff < distX {
+				distX, bestX = diff, target
+			}
+		}
+		if axis == "y" || axis == "both" {
+			var target float64
+			switch align {
+			case "start":
+				target = oy - b.Style.ScrollPadding.Top
+			case "center":
+				target = oy + h/2 - clientH/2
+			case "end":
+				target = oy + h - clientH + b.Style.ScrollPadding.Bottom
+			}
+			target = clampFloat(target, 0, maxY)
+			if diff := math.Abs(target - y); diff < distY {
+				distY, bestY = diff, target
+			}
+		}
+	}
+	return bestX, bestY
 }
 
 // ScrollByNode 在节点上叠加滚动增量，返回是否实际滚动。
@@ -621,27 +719,33 @@ func (d *Dispatcher) ScrollIntoView(n *dom.Node) bool {
 		return false
 	}
 	changed := false
+	tx := b.Rect.X - b.Padding.Left - b.BorderWidth - b.Style.ScrollMargin.Left
+	ty := b.Rect.Y - b.Padding.Top - b.BorderWidth - b.Style.ScrollMargin.Top
+	tw := b.Rect.W + b.Padding.Left + b.Padding.Right + 2*b.BorderWidth + b.Style.ScrollMargin.Left + b.Style.ScrollMargin.Right
+	th := b.Rect.H + b.Padding.Top + b.Padding.Bottom + 2*b.BorderWidth + b.Style.ScrollMargin.Top + b.Style.ScrollMargin.Bottom
 	for s := n.Parent; s != nil; s = s.Parent {
 		sb := d.boxByNode[s]
 		if sb == nil || !sb.Scrollable {
 			continue
 		}
 		view := *sb.Clip
-		view.X += sb.ScrollX
-		view.Y += sb.ScrollY
+		view.X += sb.ScrollX + sb.Style.ScrollPadding.Left
+		view.Y += sb.ScrollY + sb.Style.ScrollPadding.Top
+		view.W -= sb.Style.ScrollPadding.Left + sb.Style.ScrollPadding.Right
+		view.H -= sb.Style.ScrollPadding.Top + sb.Style.ScrollPadding.Bottom
 		var dx, dy float64
-		if b.Rect.X < view.X {
-			dx = b.Rect.X - view.X
-		} else if b.Rect.X+b.Rect.W > view.X+view.W {
-			dx = b.Rect.X + b.Rect.W - (view.X + view.W)
+		if tx < view.X {
+			dx = tx - view.X
+		} else if tx+tw > view.X+view.W {
+			dx = tx + tw - (view.X + view.W)
 		}
-		if b.Rect.Y < view.Y {
-			dy = b.Rect.Y - view.Y
-		} else if b.Rect.Y+b.Rect.H > view.Y+view.H {
-			dy = b.Rect.Y + b.Rect.H - (view.Y + view.H)
+		if ty < view.Y {
+			dy = ty - view.Y
+		} else if ty+th > view.Y+view.H {
+			dy = ty + th - (view.Y + view.H)
 		}
 		if dx != 0 || dy != 0 {
-			if d.ScrollByNode(s, dx, dy) {
+			if d.ScrollTo(s, s.ScrollX+dx, s.ScrollY+dy) {
 				changed = true
 			}
 		}

@@ -228,7 +228,7 @@ func (e *MoeEngine) scrollWindow(args []moejs.Value, relative bool) {
 		x += e.docScrollX()
 		y += e.docScrollY()
 	}
-	e.dispatcher.SetScroll(e.doc.Root, x, y)
+	e.dispatcher.ScrollTo(e.doc.Root, x, y)
 }
 
 type winListener struct {

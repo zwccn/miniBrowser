@@ -1,6 +1,6 @@
 # gobrowser
 
-纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-B 批次3）。
+纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-B 批次4）。
 标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3/4 子集，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@font-face`、阴影/渐变背景/文本与视觉属性、伪元素与 L4 选择器子集；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
 
 ## 数据链路
@@ -50,6 +50,7 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **伪元素与 L4 选择器（P7-B 首批）**：`::before` / `::after`（`content` 字符串与 `attr()` 组合，合成文本盒参与常规行内流）、`::placeholder`（颜色可自定义）；`:is()` / `:where()` 展开、`:has()` 与 `:has(> X)` 子组合器、`:focus-visible`、`:checked`、`:disabled`。
 - **表单与存储（P7-B 批次2）**：`<textarea>` 多行编辑（Enter 换行）、`<select>` 下拉弹层与 `change` 事件；约束校验 `required` / `pattern` / `minlength` / `maxlength` / `type=email|url` / `setCustomValidity`，`validity` / `checkValidity()` / `reportValidity()`、`:valid` / `:invalid` 与提交拦截；`localStorage` / `sessionStorage` / `document.cookie`（按 origin 隔离，localStorage 与 Cookie 持久化到 `%LOCALAPPDATA%/miniBrowser/storage`）。
 - **响应式图片与多背景（P7-B 批次3）**：`<picture>` / `<source media|type>`、`srcset`（`w`/`x` 描述符）与 `sizes` 媒体条件、`loading="lazy"` 视口外延迟；CSS 多背景图层（逗号分层、首层在上）、`background-clip` / `background-origin`（`border-box`/`padding-box`/`content-box`）、`conic-gradient(from <angle>, ...)`；`html` 背景透明时 `body` 背景传播到整个画布。
+- **Observers 与滚动行为（P7-B 批次4）**：`MutationObserver` / `ResizeObserver` / `IntersectionObserver`（`observe`/`unobserve`/`disconnect`/`takeRecords`）；`scroll-behavior: smooth`、`scroll-snap-type` / `scroll-snap-align`、`scroll-padding` / `scroll-margin`。
 
 ## JS 交互与脏标记
 

@@ -123,5 +123,70 @@ func applyP7Property(s *ComputedStyle, prop, raw string, ctx ResolveCtx) {
 				s.AspectRatio = w / h
 			}
 		}
+	case "scroll-behavior":
+		low := strings.ToLower(v)
+		if low == "auto" || low == "smooth" {
+			s.ScrollBehavior = low
+		}
+	case "scroll-snap-type":
+		low := strings.ToLower(v)
+		if low == "none" {
+			s.ScrollSnapType = "none"
+			break
+		}
+		parts := strings.Fields(low)
+		if len(parts) > 0 && (parts[0] == "x" || parts[0] == "y" || parts[0] == "both") {
+			strict := "proximity"
+			if len(parts) > 1 && parts[1] == "mandatory" {
+				strict = "mandatory"
+			}
+			s.ScrollSnapType = parts[0] + " " + strict
+		}
+	case "scroll-snap-align":
+		low := strings.ToLower(v)
+		if low == "none" || low == "start" || low == "center" || low == "end" {
+			s.ScrollSnapAlign = low
+		}
+	case "scroll-padding", "scroll-margin":
+		if e, ok := parseEdges(strings.Fields(v)); ok {
+			r := e.Resolve(ctx)
+			if prop == "scroll-padding" {
+				s.ScrollPadding = r
+			} else {
+				s.ScrollMargin = r
+			}
+		}
+	case "scroll-padding-top", "scroll-margin-top":
+		if l, ok := parseLength(v); ok {
+			if prop == "scroll-padding-top" {
+				s.ScrollPadding.Top = l.Resolve(ctx)
+			} else {
+				s.ScrollMargin.Top = l.Resolve(ctx)
+			}
+		}
+	case "scroll-padding-bottom", "scroll-margin-bottom":
+		if l, ok := parseLength(v); ok {
+			if prop == "scroll-padding-bottom" {
+				s.ScrollPadding.Bottom = l.Resolve(ctx)
+			} else {
+				s.ScrollMargin.Bottom = l.Resolve(ctx)
+			}
+		}
+	case "scroll-padding-left", "scroll-margin-left":
+		if l, ok := parseLength(v); ok {
+			if prop == "scroll-padding-left" {
+				s.ScrollPadding.Left = l.Resolve(ctx)
+			} else {
+				s.ScrollMargin.Left = l.Resolve(ctx)
+			}
+		}
+	case "scroll-padding-right", "scroll-margin-right":
+		if l, ok := parseLength(v); ok {
+			if prop == "scroll-padding-right" {
+				s.ScrollPadding.Right = l.Resolve(ctx)
+			} else {
+				s.ScrollMargin.Right = l.Resolve(ctx)
+			}
+		}
 	}
 }

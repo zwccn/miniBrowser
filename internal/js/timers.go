@@ -111,6 +111,7 @@ func (e *MoeEngine) ClearTimer(id int) {
 // RunDueTimers 执行所有已到期的定时器，返回本次执行的回调数量。
 // 单次调用上限 64 次，避免 0ms 周期定时器阻塞事件循环。
 func (e *MoeEngine) RunDueTimers() int {
+	e.stepSmoothScrolls()
 	now := e.now()
 	executed := 0
 	for executed < 64 {
@@ -137,6 +138,9 @@ func (e *MoeEngine) RunDueTimers() int {
 		if _, err := r.Call(t.fn, moejs.Undefined(), t.args); err != nil {
 			e.report(err)
 		}
+	}
+	if executed > 0 {
+		e.FlushObservers()
 	}
 	return executed
 }
@@ -172,4 +176,6 @@ func (e *MoeEngine) AdvanceVirtualTime(duration time.Duration) {
 		e.RunDueTimers()
 	}
 	cur = target
+	e.stepSmoothScrolls()
+	e.FlushObservers()
 }

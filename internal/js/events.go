@@ -25,6 +25,9 @@ type listenerKey struct {
 // SetDispatcher 绑定事件分发器，使元素 addEventListener 可以注册监听器。
 func (e *MoeEngine) SetDispatcher(d *event.Dispatcher) {
 	e.dispatcher = d
+	if d != nil {
+		d.OnSmoothScroll = e.smoothScroll
+	}
 }
 
 func (e *MoeEngine) addEventListener(n *dom.Node, typ string, fn moejs.Value, options moejs.Value) {
