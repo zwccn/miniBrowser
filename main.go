@@ -95,6 +95,8 @@ type pageState struct {
 	imageLoader base.ImageLoader
 	pageRef     string
 	baseRef     string
+	animator    *css.Animator
+	pageStart   time.Time
 }
 
 func main() {
@@ -280,9 +282,12 @@ func main() {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(winW), H: float64(winH)}
 		initEnv := css.MediaEnv{ViewportW: float64(winW), ViewportH: float64(winH), DarkMode: *darkMode}
 		cssEngine := css.NewEngineWithEnv(doc, ld, baseRef, initEnv)
+		s.animator = css.NewAnimator(cssEngine.Keyframes())
+		s.pageStart = time.Now()
 		fonts.ClearCustomFonts()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
 		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
+		s.animator.Apply(doc, initStyles, 0)
 		s.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := initStyles[n]
 			return st, ok
@@ -382,6 +387,13 @@ func main() {
 		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
 		cur.disp.SyncValidity()
 		styles, pseudos := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithPseudo(cur.doc, float64(w), float64(h))
+		if cur.animator != nil {
+			now := 0.0
+			if !cur.pageStart.IsZero() {
+				now = time.Since(cur.pageStart).Seconds()
+			}
+			cur.animator.Apply(cur.doc, styles, now)
+		}
 		cur.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := styles[n]
 			return st, ok
@@ -429,9 +441,23 @@ func main() {
 	// 离屏导出模式
 	if *pngOut != "" {
 		if *virtualTime > 0 {
-			cur.engine.AdvanceVirtualTime(time.Duration(*virtualTime) * time.Millisecond)
+			// 按 50ms 步进推进虚拟时间与动画时钟，使 transition/keyframes 在正确的时刻触发
+			total := *virtualTime
+			elapsed := 0
+			for total > 0 {
+				step := 50
+				if total < step {
+					step = total
+				}
+				elapsed += step
+				cur.engine.AdvanceVirtualTime(time.Duration(elapsed) * time.Millisecond)
+				cur.pageStart = cur.pageStart.Add(-time.Duration(step) * time.Millisecond)
+				rebuild(winW, winH)
+				total -= step
+			}
+		} else {
+			rebuild(winW, winH)
 		}
-		rebuild(winW, winH)
 		img := surface.RenderToImage(pipeline(winW, winH), winW, winH)
 		f, err := os.Create(*pngOut)
 		if err != nil {
@@ -499,6 +525,9 @@ func main() {
 				}
 			}
 			if cur != nil && cur.engine.RunDueTimers() > 0 {
+				dirty = true
+			}
+			if cur != nil && cur.animator != nil && cur.animator.Active() {
 				dirty = true
 			}
 			if cur != nil {

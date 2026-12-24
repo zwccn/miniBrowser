@@ -188,5 +188,63 @@ func applyP7Property(s *ComputedStyle, prop, raw string, ctx ResolveCtx) {
 				s.ScrollMargin.Right = l.Resolve(ctx)
 			}
 		}
+	case "transform":
+		s.TransformBase = v
+	case "translate":
+		s.TransTranslate = v
+	case "rotate":
+		s.TransRotate = v
+	case "scale":
+		s.TransScale = v
+	case "transform-origin":
+		s.TransformOriginX, s.TransformOriginY = ParseTransformOrigin(v)
+		s.HasTransformOrigin = true
+	case "mix-blend-mode":
+		low := strings.ToLower(v)
+		switch low {
+		case "normal", "multiply", "screen", "overlay", "darken", "lighten":
+			s.MixBlendMode = low
+		}
+	case "isolation":
+		low := strings.ToLower(v)
+		if low == "auto" || low == "isolate" {
+			s.Isolation = low
+		}
+	case "filter", "backdrop-filter":
+		if strings.EqualFold(v, "none") {
+			s.Filter = ""
+		} else if prop == "filter" {
+			s.Filter = v
+		}
 	}
+}
+
+// TransformMatrix 按元素 border box 尺寸解析最终 2D 变换矩阵。
+func (s ComputedStyle) TransformMatrix(refW, refH float64) (Matrix2D, bool) {
+	ctx := ResolveCtx{
+		FontSize: s.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
+		ContainingW: refW, ContainingH: refH,
+	}
+	m := ParseIndependentTransforms(s.TransTranslate, s.TransRotate, s.TransScale, ctx, refW, refH)
+	if list := strings.TrimSpace(s.TransformBase); list != "" {
+		m = m.Mul(ParseTransformList(list, ctx, refW, refH))
+	}
+	if m.isIdentity() {
+		return identityMatrix, false
+	}
+	return m, true
+}
+
+// TransformOrigin 返回相对元素 border box 左上角的原点绝对坐标。
+func (s ComputedStyle) TransformOrigin(refW, refH float64) (float64, float64) {
+	ctx := ResolveCtx{FontSize: s.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
+		ContainingW: refW, ContainingH: refH}
+	return resolveAxisLength(s.TransformOriginX, ctx, refW), resolveAxisLength(s.TransformOriginY, ctx, refH)
+}
+
+func resolveAxisLength(l Length, ctx ResolveCtx, ref float64) float64 {
+	if l.Unit == "%" {
+		return l.Val / 100 * ref
+	}
+	return l.Resolve(ctx)
 }

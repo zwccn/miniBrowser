@@ -87,6 +87,12 @@ type Command struct {
 	SelectOptions  []string
 	SelectSelected int
 	SelectItemH    float64
+
+	// CSS transform（P7-B）
+	Transform    [6]float64
+	HasTransform bool
+	BlendMode    string // mix-blend-mode: normal | multiply | screen | overlay
+	Filter       string // filter 函数列表
 }
 
 // Shift 将指令几何信息整体平移（如为窗口模式地址栏预留顶部空间）。
@@ -130,8 +136,9 @@ func Build(root *layout.Box, viewport ...Rect) []Command {
 		}
 	}
 	visit(root, &cmds, visitCtx{
-		opacity:  1,
-		viewport: &vp,
+		opacity:   1,
+		viewport:  &vp,
+		blendMode: "normal",
 	})
 	sort.SliceStable(cmds, func(i, j int) bool {
 		if cmds[i].ZIndex != cmds[j].ZIndex {
@@ -162,6 +169,10 @@ type visitCtx struct {
 	clip             *Rect  // 祖先 overflow 裁剪区（视口坐标）
 	viewport         *Rect  // 视口裁剪区，fixed 元素使用
 	scrollX, scrollY float64 // 祖先累积滚动偏移（不含当前盒）
+	transform        css.Matrix2D
+	hasTransform     bool
+	blendMode        string
+	filter           string
 }
 
 func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
@@ -484,6 +495,23 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 	if b.Clip != nil {
 		childCtx.clip = intersectClip(childCtx.clip, &Rect{X: b.Clip.X, Y: b.Clip.Y, W: b.Clip.W, H: b.Clip.H})
 	}
+	// CSS transform：围绕 border-box 的 transform-origin 合成 2D 仿射矩阵。
+	if m, ok := b.Style.TransformMatrix(bgRect.W, bgRect.H); ok {
+		ox, oy := b.Style.TransformOrigin(bgRect.W, bgRect.H)
+		local := m.AroundOrigin(bgRect.X+ox, bgRect.Y+oy)
+		if ctx.hasTransform {
+			childCtx.transform = ctx.transform.Mul(local)
+		} else {
+			childCtx.transform = local
+		}
+		childCtx.hasTransform = true
+	}
+	if b.Style.MixBlendMode != "" && b.Style.MixBlendMode != "normal" {
+		childCtx.blendMode = b.Style.MixBlendMode
+	} else if b.Style.Isolation == "isolate" {
+		childCtx.blendMode = "normal"
+	}
+	childCtx.filter = b.Style.Filter
 
 	for _, c := range b.Children {
 		visit(c, cmds, childCtx)
@@ -496,6 +524,16 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		if childCtx.clip != nil {
 			// 与祖先已设置的裁剪区取交集，避免外层覆盖内层更紧的裁剪。
 			cmd.Clip = intersectClip(cmd.Clip, childCtx.clip)
+		}
+		if childCtx.hasTransform && cmd.Kind != CmdScrollbar && cmd.Kind != CmdSelectPopup {
+			cmd.Transform = [6]float64(childCtx.transform)
+			cmd.HasTransform = true
+		}
+		if childCtx.blendMode != "" && childCtx.blendMode != "normal" {
+			cmd.BlendMode = childCtx.blendMode
+		}
+		if childCtx.filter != "" {
+			cmd.Filter = childCtx.filter
 		}
 	}
 	appendScrollbars(cmds, b, childCtx.clip, opacity, z, fgSub)

@@ -202,7 +202,7 @@ func drawBackgroundImage(cc *gg.Context, cmd paint.Command) {
 	}
 	px := cmd.Rect.X + cmd.BackgroundPos.X.Resolve(ctx)/100*(cmd.Rect.W-dw)
 	py := cmd.Rect.Y + cmd.BackgroundPos.Y.Resolve(ctx)/100*(cmd.Rect.H-dh)
-	buf := gg.ImageBufFromImage(cmd.Image)
+	buf := gg.ImageBufFromImage(applyFilterImage(cmd.Image, cmd.Filter))
 	draw := func(x, y float64) {
 		cc.DrawImageEx(buf, gg.DrawImageOptions{
 			X: x, Y: y, DstWidth: dw, DstHeight: dh, Opacity: cmd.Opacity,

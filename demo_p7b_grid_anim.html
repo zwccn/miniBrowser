@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-B · CSS Grid / Animation / Transition</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: "Segoe UI", sans-serif; background: #f1f5f9; color: #1e293b; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .grid {
+    display: grid;
+    width: 560px;
+    grid-template-columns: 130px 1fr 1fr;
+    grid-template-rows: 44px 70px 70px;
+    gap: 10px;
+  }
+  .cell { padding: 10px; border-radius: 6px; color: #fff; font-weight: bold; }
+  .head { grid-column: 1 / 4; background: #334155; }
+  .side { grid-row: 2 / 4; background: #0ea5e9; }
+  .c1 { background: #22c55e; }
+  .c2 { background: #f59e0b; }
+  .c3 { background: #8b5cf6; }
+  .c4 { background: #ef4444; }
+  .pulse {
+    margin-top: 14px;
+    width: 180px; height: 54px; border-radius: 8px;
+    background: #2563eb; color: #fff; padding: 14px; font-weight: bold;
+    animation: pulse 2s linear infinite alternate;
+  }
+  @keyframes pulse {
+    from { opacity: 0.35; background-color: #2563eb; transform: translateX(0px) scale(0.9); }
+    to { opacity: 1; background-color: #db2777; transform: translateX(120px) scale(1); }
+  }
+  .fade { margin-top: 12px; width: 120px; height: 26px; background: #14b8a6; opacity: 0; transition: opacity 1s linear; }
+  .fade.on { opacity: 1; }
+</style>
+</head>
+<body>
+<h1>P7-B · CSS Grid L1 / @keyframes / transition</h1>
+<div class="grid">
+  <div class="cell head">grid-column: 1 / 4（表头跨三列）</div>
+  <div class="cell side">grid-row: 2 / 4（侧栏跨两行）</div>
+  <div class="cell c1">R2C2</div>
+  <div class="cell c2">R2C3</div>
+  <div class="cell c3">R3C2</div>
+  <div class="cell c4">R3C3</div>
+</div>
+<div class="pulse">pulse</div>
+<div class="fade" id="fade"></div>
+<script>
+  setTimeout(function () { document.getElementById('fade').className = 'fade on'; }, 100);
+</script>
+</body>
+</html>

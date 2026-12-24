@@ -438,6 +438,17 @@ type ComputedStyle struct {
 	RowGap         Length
 	ColumnGap      Length
 
+	// CSS Grid Layout Module Level 1（P7-B）
+	GridTemplateColumns string
+	GridTemplateRows    string
+	GridTemplateAreas   string
+	GridAutoColumns     string
+	GridAutoRows        string
+	GridAutoFlow        string // "row" | "column"
+	GridColumn          string
+	GridRow             string
+	JustifyItems        string // "normal" | "start" | "center" | "end" | "stretch"
+
 	// CSS 2.1 §17 Tables（均非继承）
 	TableLayout    string // "auto" | "fixed"
 	BorderCollapse string // "separate" | "collapse"
@@ -451,6 +462,26 @@ type ComputedStyle struct {
 	ScrollSnapAlign string // "none" | "start" | "center" | "end"
 	ScrollPadding   Rect   // 滚动容器吸附内边距
 	ScrollMargin    Rect   // 目标元素滚动外边距
+
+	// CSS Transforms Level 1/2（P7-B）
+	TransformBase      string   // transform 原始函数列表（布局期由元素尺寸解析）
+	TransTranslate     string   // 独立 translate 属性
+	TransRotate        string   // 独立 rotate 属性
+	TransScale         string   // 独立 scale 属性
+	TransformOriginX   Length   // transform-origin 水平分量
+	TransformOriginY   Length   // transform-origin 垂直分量
+	HasTransformOrigin bool
+
+	// CSS Compositing and Blending / Filter Effects（P7-B）
+	MixBlendMode string // normal | multiply | screen | overlay | darken | lighten
+	Isolation    string // auto | isolate
+	Filter       string // 滤镜函数列表
+
+	// CSS Animations / Transitions（P7-B）
+	AnimName, AnimDuration, AnimDelay       string // animation 简写与长手
+	AnimIteration, AnimDirection, AnimFill  string
+	AnimPlay, AnimTiming                    string
+	TransProperty, TransDuration, TransDelay, TransTiming string
 
 	// P7-B 伪元素与表单占位符
 	PseudoContent       string // ::before / ::after 的 content 文本
@@ -492,10 +523,20 @@ func DefaultStyle() ComputedStyle {
 		Clear:          "none",
 		TableLayout:    "auto",
 		BorderCollapse: "separate",
+		GridAutoFlow:    "row",
+		GridAutoColumns: "auto",
+		GridAutoRows:    "auto",
+		GridColumn:      "auto",
+		GridRow:         "auto",
+		JustifyItems:    "normal",
 		Overflow:       "visible",
 		ScrollBehavior: "auto",
 		ScrollSnapType: "none",
 		ScrollSnapAlign: "none",
+		TransformOriginX: Length{Val: 50, Unit: "%"},
+		TransformOriginY: Length{Val: 50, Unit: "%"},
+		MixBlendMode:     "normal",
+		Isolation:        "auto",
 		TextOverflow:   "clip",
 		TextTransform:  "none",
 		WordBreak:      "normal",
@@ -724,7 +765,7 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			}
 		case "display":
 			switch strings.ToLower(v) {
-			case "block", "inline", "inline-block", "list-item", "none", "flex", "inline-flex":
+			case "block", "inline", "inline-block", "list-item", "none", "flex", "inline-flex", "grid", "inline-grid":
 				s.Display = strings.ToLower(v)
 			}
 		case "visibility":
@@ -866,6 +907,8 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 		}
 		applyP3Property(s, d.Property, v, ctx)
 		applyP7Property(s, d.Property, v, ctx)
+		applyGridProperty(s, d.Property, v)
+		applyAnimationProperty(s, d.Property, v)
 	}
 }
 

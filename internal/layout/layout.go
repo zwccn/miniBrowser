@@ -413,6 +413,12 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 		return
 	}
 
+	// CSS Grid 容器
+	if b.Display == "grid" || b.Display == "inline-grid" {
+		s.layoutGrid(b, contentX, contentY, contentW, viewportH, fc.ctx, forcedH)
+		return
+	}
+
 	var laidOut []*Box
 	for _, c := range b.Children {
 		// absolute / fixed：脱离常规流，记录静态位置后由定位阶段统一摆放
@@ -435,7 +441,8 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 			laidOut = append(laidOut, c)
 			continue
 		}
-		if c.Display == "block" || c.Display == "list-item" || c.Display == "flex" || c.Display == "table" {
+		if c.Display == "block" || c.Display == "list-item" || c.Display == "flex" || c.Display == "table" ||
+			c.Display == "grid" || c.Display == "inline-grid" {
 			flushInline(fc)
 			insetL, insetR := fc.floats.insetsAt(fc.y)
 			avail := contentW - insetL - insetR

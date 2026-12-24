@@ -308,6 +308,18 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		if cmd.Kind == paint.CmdText && cmd.Clip != nil && !textVisibleInClip(cmd.Rect, cmd.Clip, cmd.FontSize) {
 			continue
 		}
+		transformed := cmd.HasTransform
+		if transformed {
+			cc.Push()
+			cc.Transform(toGGMatrix(cmd.Transform))
+		}
+		blend, hasBlend := ggBlendMode(cmd.BlendMode)
+		if hasBlend && !transformed {
+			cc.PushLayer(blend, 1)
+		}
+		if cmd.Filter != "" {
+			cmd.Color = applyFilterColor(cmd.Color, cmd.Filter)
+		}
 		if cmd.Clip != nil {
 			cc.Push()
 			cc.ClipRect(cmd.Clip.X, cmd.Clip.Y, cmd.Clip.W, cmd.Clip.H)
@@ -346,7 +358,7 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			_ = cc.Stroke()
 		case paint.CmdImage:
 			if cmd.Image != nil && cmd.Rect.W > 0 && cmd.Rect.H > 0 {
-				buf := gg.ImageBufFromImage(cmd.Image)
+				buf := gg.ImageBufFromImage(applyFilterImage(cmd.Image, cmd.Filter))
 				cc.DrawImageEx(buf, gg.DrawImageOptions{
 					X: cmd.Rect.X, Y: cmd.Rect.Y,
 					DstWidth: cmd.Rect.W, DstHeight: cmd.Rect.H,
@@ -357,7 +369,7 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			drawControl(cc, fonts, cmd)
 		case paint.CmdCanvas:
 			if cmd.Canvas != nil && cmd.Rect.W > 0 && cmd.Rect.H > 0 {
-				img := renderCanvas(cmd.Canvas, fonts)
+				img := applyFilterImage(renderCanvas(cmd.Canvas, fonts), cmd.Filter)
 				cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
 					X: cmd.Rect.X, Y: cmd.Rect.Y,
 					DstWidth: cmd.Rect.W, DstHeight: cmd.Rect.H,
@@ -379,6 +391,12 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			_ = cc.Fill()
 		}
 		if cmd.Clip != nil {
+			cc.Pop()
+		}
+		if hasBlend && !transformed {
+			cc.PopLayer()
+		}
+		if transformed {
 			cc.Pop()
 		}
 	}

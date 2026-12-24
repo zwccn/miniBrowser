@@ -74,6 +74,7 @@ func compileRules(rules []Rule, startOrder int, isUA bool) []compiledRule {
 type Engine struct {
 	sheetRules []compiledRule
 	fontFaces  []FontFace
+	keyframes  map[string][]Keyframe
 	mediaEnv   MediaEnv
 }
 
@@ -119,7 +120,7 @@ func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) 
 
 // NewEngineWithEnv 按给定媒体环境解析样式表，支持 @media 条件规则与 @font-face。
 func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env MediaEnv) *Engine {
-	e := &Engine{mediaEnv: env}
+	e := &Engine{mediaEnv: env, keyframes: make(map[string][]Keyframe)}
 	order := 0
 	e.sheetRules = append(e.sheetRules, compileRules(ParseStylesheet(uaStylesheet), order, true)...)
 	order += len(e.sheetRules)
@@ -156,6 +157,9 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 			return
 		}
 		e.fontFaces = append(e.fontFaces, ParseFontFaces(text)...)
+		for name, frames := range ParseKeyframes(text) {
+			e.keyframes[name] = frames
+		}
 		compiled := compileRules(ParseStylesheetWithEnv(text, env), order, false)
 		e.sheetRules = append(e.sheetRules, compiled...)
 		order += len(compiled)
@@ -169,6 +173,14 @@ func (e *Engine) FontFaces() []FontFace {
 		return nil
 	}
 	return e.fontFaces
+}
+
+// Keyframes 返回样式表中声明的 @keyframes 规则（名称 → 关键帧列表）。
+func (e *Engine) Keyframes() map[string][]Keyframe {
+	if e == nil {
+		return nil
+	}
+	return e.keyframes
 }
 
 // MediaEnv 返回引擎使用的媒体环境。
