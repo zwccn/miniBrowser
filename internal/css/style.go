@@ -441,6 +441,11 @@ type ComputedStyle struct {
 
 	// CSS 2.1 §11.1.1 Overflow（非继承）
 	Overflow string // "visible" | "hidden" | "auto" | "scroll"
+
+	// P7-B 伪元素与表单占位符
+	PseudoContent       string // ::before / ::after 的 content 文本
+	PlaceholderColor    Color  // ::placeholder 颜色
+	HasPlaceholderColor bool
 }
 
 // DefaultStyle 返回 UA 默认样式（继承属性在 compute 阶段填充）。

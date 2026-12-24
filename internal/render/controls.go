@@ -5,6 +5,7 @@ import (
 
 	"github.com/gogpu/gg"
 	"github.com/gogpu/gg/text"
+	"gobrowser/internal/css"
 	"gobrowser/internal/layout"
 	"gobrowser/internal/paint"
 )
@@ -30,7 +31,8 @@ func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 			}
 			cc.SetLineWidth(2)
 			cc.DrawLine(r.X+2, r.Y+r.H*0.5, r.X+r.W*0.42, r.Y+r.H*0.82)
-			cc.DrawLine(r.X+r.W*0.42, r.Y+r.H*0.82, r.X+r.W-1, r.Y+r.H*0.18)
+			_ = cc.Stroke()
+			cc.DrawLine(r.X+r.W*0.42, r.Y+r.H*0.82, r.X+r.W-2, r.Y+r.H*0.18)
 			_ = cc.Stroke()
 		}
 	case layout.ControlRadio:
@@ -53,7 +55,14 @@ func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 		cc.DrawString(cmd.Text, tx, ty)
 	case layout.ControlText, layout.ControlPassword, layout.ControlTextarea, layout.ControlSelect:
 		cc.SetFont(face)
-		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+		textCol := cmd.Color
+		if cmd.Placeholder {
+			textCol = css.Color{R: 0.62, G: 0.65, B: 0.7, A: 1}
+			if cmd.HasPlaceholderColor {
+				textCol = cmd.PlaceholderColor
+			}
+		}
+		cc.SetRGBA(textCol.R, textCol.G, textCol.B, textCol.A*cmd.Opacity)
 		lines := strings.Split(cmd.Text, "\n")
 		lineH := cmd.FontSize * 1.2
 		if lineH <= 0 {

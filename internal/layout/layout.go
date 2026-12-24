@@ -70,6 +70,7 @@ type Box struct {
 	ImageAlt     string      // 图片加载失败时的替代文本
 	Control      ControlKind // 表单控件类型
 	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
+	Placeholder  bool        // ControlText 为 ::placeholder 提示文本
 	PaintOrder   int         // 文档序，供 paint 在同 z-index 时稳定排序
 	StackZ       int         // 所属 stacking context 的 z-index（简化模型）
 	StaticX      float64     // 静态流位置（absolute 的 auto 偏移回退）
@@ -103,8 +104,9 @@ type BorderEdge struct {
 
 // Engine 持有布局依赖。
 type Engine struct {
-	Measurer Measurer
-	Images   ImageProvider
+	Measurer     Measurer
+	Images       ImageProvider
+	PseudoStyles map[*dom.Node]css.PseudoStyles
 }
 
 // layoutSession 保存单次 Layout 的会话状态，避免把可变状态放在 Engine 上。
@@ -170,6 +172,12 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 	}
 	if ctrl, text := controlInfo(n); ctrl != ControlNone {
 		b.Control, b.ControlText = ctrl, text
+		if text == "" && (n.Tag == "input" || n.Tag == "textarea") {
+			if ph := n.AttrValue("placeholder"); ph != "" {
+				b.ControlText = ph
+				b.Placeholder = true
+			}
+		}
 		return b
 	}
 	if n.Tag == "canvas" {
@@ -183,6 +191,48 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 	for _, c := range n.Children {
 		if cb := s.buildBox(c, styles, b, z); cb != nil {
 			b.Children = append(b.Children, cb)
+		}
+	}
+	// ::before / ::after 伪元素：以合成文本盒参与常规行内流。
+	if ps, ok := s.PseudoStyles[n]; ok && n.Type == dom.ElementNode {
+		replaced := b.Control != ControlNone || n.Tag == "img" || n.Tag == "canvas"
+		if !replaced {
+			var before, after *Box
+			if ps.Before != nil {
+				before = &Box{
+					Node:       &dom.Node{Type: dom.TextNode, Text: ps.Before.PseudoContent},
+					Parent:     b,
+					Style:      *ps.Before,
+					Display:    ps.Before.Display,
+					Text:       ps.Before.PseudoContent,
+					PaintOrder: s.paintOrder + 1,
+					StackZ:     z,
+				}
+				s.paintOrder++
+			}
+			if ps.After != nil {
+				after = &Box{
+					Node:       &dom.Node{Type: dom.TextNode, Text: ps.After.PseudoContent},
+					Parent:     b,
+					Style:      *ps.After,
+					Display:    ps.After.Display,
+					Text:       ps.After.PseudoContent,
+					PaintOrder: s.paintOrder + 1,
+					StackZ:     z,
+				}
+				s.paintOrder++
+			}
+			if before != nil || after != nil {
+				children := make([]*Box, 0, len(b.Children)+2)
+				if before != nil {
+					children = append(children, before)
+				}
+				children = append(children, b.Children...)
+				if after != nil {
+					children = append(children, after)
+				}
+				b.Children = children
+			}
 		}
 	}
 	return b

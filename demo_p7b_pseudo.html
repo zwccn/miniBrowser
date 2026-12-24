@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>P7-B 伪元素与 L4 选择器</title>
+<style>
+  body { font-family: sans-serif; margin: 18px; background: #f7f9fc; color: #243044; }
+  h1 { font-size: 21px; margin: 0 0 14px; }
+  .hint::before { content: "NOTE: "; color: #d97706; font-weight: bold; }
+  .hint::after { content: " [" attr(data-tag) "]"; color: #64748b; font-size: 12px; }
+  .panel { background: #fff; border: 1px solid #dbe3ef; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  :is(.badge, .pill) { display: inline-block; padding: 2px 9px; border-radius: 999px; background: #e0edff; color: #1d4ed8; margin-right: 6px; }
+  :where(.muted, .dim) { color: #7c8aa0; }
+  .card:has(.active) { border: 2px solid #2563eb; background: #eff6ff; }
+  .active { font-weight: bold; color: #1d4ed8; }
+  input[type="text"], textarea { display: inline-block; padding: 5px 8px; border: 1px solid #9fb0c8; border-radius: 5px; font-size: 13px; background: #fff; }
+  input::placeholder, textarea::placeholder { color: #c0392b; }
+  :focus-visible { outline: 2px dashed #2563eb; outline-offset: 2px; }
+  input:checked + label { color: #16803c; font-weight: bold; }
+  .row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+</style>
+</head>
+<body>
+  <h1>P7-B ::before / ::after / ::placeholder / :is() / :has()</h1>
+  <div class="panel">
+    <p class="hint" data-tag="pseudo">伪元素前后插入文本与属性值</p>
+    <span class="badge">badge</span><span class="pill">pill</span>
+    <span class="muted">where 选择器</span>
+  </div>
+  <div class="panel card">
+    <div>父容器 <span class="active">:has(.active)</span> 命中后高亮</div>
+  </div>
+  <div class="panel">
+    <div class="row">
+      <input type="text" placeholder="请输入内容（红色占位符）" data-gb-focus-visible>
+      <input type="text" value="已有值">
+    </div>
+    <div class="row">
+      <input id="cb" type="checkbox" checked><label for="cb">:checked 已勾选</label>
+    </div>
+    <div class="row"><textarea placeholder="多行占位符"></textarea></div>
+  </div>
+</body>
+</html>

@@ -315,7 +315,11 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
 		switch cmd.Kind {
 		case paint.CmdRect:
-			cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+			if cmd.Radius > 0 {
+				cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
+			} else {
+				cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+			}
 			_ = cc.Fill()
 		case paint.CmdText:
 			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移

@@ -396,7 +396,13 @@ func (d *Dispatcher) SetFocus(n *dom.Node) bool {
 	old, next := d.Focus, n
 	d.Focus = next
 	changed := d.setAttrState(old, css.FocusAttr, false)
+	if d.setAttrState(old, css.FocusVisibleAttr, false) {
+		changed = true
+	}
 	if d.setAttrState(next, css.FocusAttr, true) {
+		changed = true
+	}
+	if d.setAttrState(next, css.FocusVisibleAttr, true) {
 		changed = true
 	}
 	if old != nil {

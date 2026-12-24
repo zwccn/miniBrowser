@@ -1,7 +1,7 @@
 # gobrowser
 
-纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-A）。
-标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@font-face`、阴影/渐变背景/文本与视觉属性子集；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
+纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-B 首批）。
+标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3/4 子集，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@font-face`、阴影/渐变背景/文本与视觉属性、伪元素与 L4 选择器子集；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
 
 ## 数据链路
 
@@ -14,6 +14,7 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 | 包 | 职责 | 关键依赖 |
 |---|---|---|
 | `internal/host` | 窗口、事件循环、图形后端选择 | gogpu |
+| `internal/browser` | 窗口地址栏 UI 与地址规范化 | paint、css、render |
 | `internal/render` | ggcanvas 封装、字体、MeasureText | gg、ggcanvas、gofont |
 | `internal/dom` | HTML 解析建树 + 变更 API + 脏标记 | x/net/html |
 | `internal/css` | 声明解析、选择器匹配、ComputedStyle | cascadia |
@@ -46,6 +47,7 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **滚动交互闭环（P6）**：滚轮事件（像素/行/页增量，`preventDefault` 可取消）、方向键/翻页键/Home/End/Space 默认滚动、文档与内层容器滚动范围钳制、10px overlay 滚动条（不占布局宽度）、`fixed` 定位不受祖先滚动影响；命中测试与绘制共享累积滚动与裁剪交集。
 - **链接与历史导航（P6）**：`<a href>` 点击跳转（本地文件与 HTTP）、同页 `#fragment` 锚点滚动、`location` / `history` 对象、`load` / `DOMContentLoaded` / `hashchange` / `scroll` / `resize` 窗口事件；页面切换以 `pageState` 为边界重建上下文并维护历史栈。
 - **Chrome 109 高频特性（P7-A）**：自定义属性 `var(--name, fallback)` 与 `calc()`；`@media`（`min/max-width`、`min/max-height`、`orientation`、`prefers-color-scheme`、`prefers-reduced-motion`，`-dark-mode` 可模拟深色）与 `@font-face`（本地/HTTP 字体）；`min-height` / `max-height`、`aspect-ratio`；`text-indent` / `letter-spacing` / `word-spacing` / `text-overflow: ellipsis` / `text-transform` / `word-break`；`box-shadow` / `text-shadow`、`background-image`（`url()` 与 `linear-gradient()`）、`background-size` / `position` / `repeat`、`outline` / `accent-color` / `cursor`。
+- **伪元素与 L4 选择器（P7-B 首批）**：`::before` / `::after`（`content` 字符串与 `attr()` 组合，合成文本盒参与常规行内流）、`::placeholder`（颜色可自定义）；`:is()` / `:where()` 展开、`:has()` 与 `:has(> X)` 子组合器、`:focus-visible`、`:checked`、`:disabled`。
 
 ## JS 交互与脏标记
 
@@ -77,9 +79,19 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o gobrowser_amd64.exe .
 ./gobrowser.exe -html demo_p6_scroll.html -width 620 -height 340 -png p6_scroll.png
 ./gobrowser.exe -html demo_p7_css.html -width 720 -height 460 -png p7_css.png
 ./gobrowser.exe -html demo_p7_css.html -dark-mode -width 720 -height 460 -png p7_css_dark.png
+./gobrowser.exe -html demo_p7b_pseudo.html -width 720 -height 430 -png p7b_pseudo.png
 ./gobrowser.exe -font C:/Windows/Fonts/simhei.ttf -html demo_p4_cn.html -png p4_cn.png  # 指定单一 CJK 字体
 ./gobrowser.exe -gpu software       # 指定图形后端
 ```
+
+## 窗口模式地址栏
+
+启动窗口后顶部提供 44px 地址栏，方便直接测试网页：
+
+- `Ctrl+L` 聚焦地址栏（或点击输入框），输入后按 `Enter` 或点 `Go` 导航；`Esc` 取消并恢复当前地址。
+- 支持 `http://...` / `https://...`、本地绝对路径与相对路径（相对当前页目录，目录自动补 `index.html`）、`file:///` URL，以及裸域名（自动补 `https://`）；加载失败时在地址栏显示红色错误提示并保留当前页面。
+- `<` 后退、`>` 前进、`R` 刷新、`F5` 刷新；点击页面内 `<a href>`、锚点与 `history.back()` 均会同步更新地址栏。
+- 地址栏占据窗口顶部 44px，页面视口为剩余高度；所有指针/滚轮坐标已做偏移，离屏 `-png` 导出模式不显示地址栏，不影响黄金图回归。
 
 ## 本机环境注意
 

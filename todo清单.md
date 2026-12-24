@@ -3,7 +3,7 @@
 > 基线说明：Chrome 109（2023-01-11，V8 10.9）≈ ES2023 + CSS Level 3 完整 + Level 4 前 60%。
 > JS 语言层由 moejs 提供，已满足 ES2023；本清单仅记录 **Chrome 109 已有、miniBrowser 尚未实现** 的能力。
 > 评估文档：`docs/chrome109.md`（其第 4 节为早期设计稿对照，已过时）。
-> 当前代码基线：`6fa1807`（P0~P6 完成）。
+> 当前代码基线：`ea02896`（P0~P6、P7-A 及 P7-B 首批完成）。
 
 ## 工作量标记
 
@@ -36,15 +36,15 @@
 
 > 已知近似：阴影模糊以多层递减透明度矩形近似；`letter-spacing` 逐 rune 绘制；`dataset` 对已存在 `data-*` 双向同步（新增字段需先 `setAttribute`）；`getComputedStyle` 返回属性快照；`background-image` 仅单图（多背景见 B6）。
 
-## P7-B：高频 × 大工作量 / 中频 × 中小工作量 — 待办
+## P7-B：高频 × 大工作量 / 中频 × 中小工作量 — 进行中（首批 B4/B5 已完成 ✅）
 
 | # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
 |---|------|----------------|--------|------|
 | B1 | CSS Grid L1（除 subgrid） | 57 | L | 待办 |
 | B2 | `transform` + 独立 `translate`/`rotate`/`scale` | 36 / 104 | L | 待办 |
 | B3 | `@keyframes` + `transition` + `animation` | 36+ | L | 待办 |
-| B4 | `::before` / `::after` / `::placeholder` 伪元素 | 早期 | M | 待办 |
-| B5 | L4 选择器 `:is()` / `:where()` / `:has()` / `:focus-visible` / `:checked` / `:disabled` | 88 / 105 / 86 | M | 待办 |
+| B4 | `::before` / `::after` / `::placeholder` 伪元素 | 早期 | M | 已完成（`content` 字符串与 `attr()` 组合、合成文本盒参与行内流、表单占位符与自定义颜色） |
+| B5 | L4 选择器 `:is()` / `:where()` / `:has()` / `:focus-visible` / `:checked` / `:disabled` | 88 / 105 / 86 | M | 已完成（`:is`/`:where` 展开、`:has(> X)` 子组合器、`:focus-visible` 属性映射；`:checked`/`:disabled` 由 cascadia 原生支持） |
 | B6 | 多背景 / `background-clip`/`origin` / `conic-gradient` | 69 | M–L | 待办 |
 | B7 | `<textarea>` 多行编辑、`<select>` 下拉、表单校验（`required`/`pattern`） | 早期 | M | 待办 |
 | B8 | `<picture>` / `srcset` / `sizes` / `loading="lazy"` | 早期 | M | 待办 |
@@ -64,6 +64,12 @@
 | C2 | `content-visibility: auto`、`overscroll-behavior`、`scrollbar-gutter`、`::-webkit-scrollbar` | 63–94 | M | 暂缓 |
 | C3 | Shadow DOM / Custom Elements / `<slot>` / `inert` | 102 | L | 暂缓 |
 | C4 | SVG 全量、MathML Core、`<video>`/`<audio>`、WebGL2、WebCodecs/WebRTC | 56–109 | XL | 暂缓 |
+
+## 工程化工具（便于测试验证）
+
+| 工具 | 状态 | 说明 |
+|---|---|---|
+| 窗口模式地址栏 | 已完成 ✅ | 顶部 44px 地址栏：`Ctrl+L` 聚焦、文本编辑、后退/前进/刷新/前往按钮；支持 `http(s)://`、`file://`、本地绝对/相对路径（目录自动补 `index.html`）、裸域名自动补 `https://`，加载失败在地址栏红色提示；离屏 `-png` 模式不显示，不影响黄金图回归 |
 
 ## 明确不做（Chrome 109 本身不支持，或超出轻量内嵌渲染器定位）
 

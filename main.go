@@ -16,6 +16,7 @@ import (
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gpucontext"
 	"gobrowser/internal/base"
+	"gobrowser/internal/browser"
 	"gobrowser/internal/css"
 	"gobrowser/internal/dom"
 	"gobrowser/internal/event"
@@ -139,6 +140,7 @@ func main() {
 	var dirty = true
 	var cur *pageState
 	var pendingNav string
+	var pendingFromHistory bool
 	var pendingRAF []func()
 	var hist []string
 	var histIdx int
@@ -161,6 +163,7 @@ func main() {
 		}
 		histIdx = idx
 		pendingNav = hist[idx]
+		pendingFromHistory = true
 		return len(hist)
 	}
 	historyControl := func(op, ref string, arg int) int {
@@ -184,7 +187,7 @@ func main() {
 	}
 
 	// loadPage 构建单页完整上下文；ref 为空表示使用初始源码。
-	loadPage := func(ref string, src string) {
+	loadPage := func(ref string, src string) error {
 		if ref == "" {
 			// 无来源参数时使用内置默认页。
 			src = defaultHTML
@@ -193,7 +196,7 @@ func main() {
 			data, err := ld.Fetch(ref)
 			if err != nil {
 				log.Printf("加载页面失败 (%s): %v", ref, err)
-				return
+				return err
 			}
 			src = string(data)
 		}
@@ -201,7 +204,7 @@ func main() {
 		doc, err := dom.Parse(src)
 		if err != nil {
 			log.Printf("解析 HTML 失败: %v", err)
-			return
+			return err
 		}
 		baseRef := resolveBaseRef(doc, ref)
 		assets := render.NewAssetBook(imgLd, baseRef)
@@ -240,12 +243,12 @@ func main() {
 		cssEngine := css.NewEngineWithEnv(doc, ld, baseRef, initEnv)
 		fonts.ClearCustomFonts()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
-		initStyles := cssEngine.ComputeWithViewport(doc, float64(winW), float64(winH))
+		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
 		s.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := initStyles[n]
 			return st, ok
 		})
-		initBox := (&layout.Engine{Measurer: fonts, Images: assets}).Layout(doc, initStyles, float64(winW), float64(winH))
+		initBox := (&layout.Engine{Measurer: fonts, Images: assets, PseudoStyles: initPseudos}).Layout(doc, initStyles, float64(winW), float64(winH))
 		s.disp.Viewport = &vp
 		s.disp.SetBoxTree(initBox)
 
@@ -285,28 +288,70 @@ func main() {
 		log.Printf("document.title = %q", doc.Title())
 		cur = s
 		dirty = true
+		return nil
+	}
+
+	// 窗口模式地址栏；离屏 PNG 模式不显示。
+	bar := browser.NewBar()
+	bar.OnBack = func() { historyControl("back", "", 0) }
+	bar.OnForward = func() { historyControl("forward", "", 0) }
+	bar.OnReload = func() {
+		if cur != nil {
+			pendingNav = cur.pageRef
+		}
+	}
+	bar.OnSubmit = func(raw string) {
+		if cur == nil {
+			return
+		}
+		ref, err := browser.NormalizeAddress(raw, cur.pageRef)
+		if err != nil {
+			bar.SetStatus(err.Error(), true)
+			return
+		}
+		if frag, same := samePageFragment(cur.pageRef, ref); same {
+			cur.engine.SetHash("#" + frag)
+			bar.SetAddress(cur.pageRef)
+			return
+		}
+		pendingNav = ref
 	}
 
 	pipeline := func(w, h int) []paint.Command {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
 		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
-		styles := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithViewport(cur.doc, float64(w), float64(h))
+		styles, pseudos := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithPseudo(cur.doc, float64(w), float64(h))
 		cur.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := styles[n]
 			return st, ok
 		})
-		lay := &layout.Engine{Measurer: fonts, Images: cur.assets}
+		lay := &layout.Engine{Measurer: fonts, Images: cur.assets, PseudoStyles: pseudos}
 		boxTree := lay.Layout(cur.doc, styles, float64(w), float64(h))
 		cur.disp.Viewport = &vp
 		cur.disp.SetBoxTree(boxTree)
 		return paint.Build(boxTree, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
 	}
+	var pageCmds []paint.Command
 	rebuild := func(w, h int) {
-		surface.SetCommands(pipeline(w, h))
+		pageCmds = pipeline(w, h)
 		dirty = false
 	}
+	refreshCommands := func(winWidth, totalH int) {
+		cmds := make([]paint.Command, len(pageCmds))
+		copy(cmds, pageCmds)
+		for i := range cmds {
+			cmds[i].Shift(0, float64(bar.Height))
+		}
+		cmds = append(cmds, bar.Commands(winWidth, totalH, fonts)...)
+		surface.SetCommands(cmds)
+	}
 
-	loadPage(initialRef, initialSrc)
+	initErr := loadPage(initialRef, initialSrc)
+	bar.SetAddress(cur.pageRef)
+	if initErr != nil {
+		log.Printf("初始页面加载失败，使用错误提示: %v", initErr)
+		bar.SetStatus(initErr.Error(), true)
+	}
 
 	// 离屏导出模式
 	if *pngOut != "" {
@@ -337,22 +382,30 @@ func main() {
 					lastTitle = title
 				}
 			}
-			if dirty && cur != nil {
-				rebuild(dc.Width(), dc.Height())
+			contentH := dc.Height() - bar.Height
+			if contentH < 1 {
+				contentH = 1
 			}
+			if dirty && cur != nil {
+				rebuild(dc.Width(), contentH)
+			}
+			refreshCommands(dc.Width(), dc.Height())
 			if err := surface.Draw(h.App().GPUContextProvider(), dc); err != nil {
 				log.Printf("绘制失败: %v", err)
 			}
 		},
 		OnResize: func(w, height int) {
-			winW, winH = w, height
+			winW, winH = w, height-bar.Height
+			if winH < 1 {
+				winH = 1
+			}
 			dirty = true
 			if cur != nil {
 				cur.engine.DispatchWindowEvent("resize", nil)
 			}
 		},
 		OnInput: func(ev gpucontext.InputEvent) {
-			if cur != nil && handleInputEvent(cur.disp, ev) {
+			if handleInputEvent(cur.disp, bar, winW, ev) {
 				dirty = true
 			}
 		},
@@ -370,11 +423,21 @@ func main() {
 			if pendingNav != "" {
 				target := pendingNav
 				pendingNav = ""
-				pushHistory(target)
-				loadPage(target, "")
-				lastTitle = cur.doc.Title()
-				h.SetTitle(lastTitle)
+				fromHist := pendingFromHistory
+				pendingFromHistory = false
+				if !fromHist {
+					pushHistory(target)
+				}
+				if err := loadPage(target, ""); err != nil {
+					bar.SetStatus(err.Error(), true)
+				} else {
+					bar.SetAddress(cur.pageRef)
+					lastTitle = cur.doc.Title()
+					h.SetTitle(lastTitle)
+				}
 			}
+			bar.CanBack = histIdx > 0
+			bar.CanForward = histIdx >= 0 && histIdx < len(hist)-1
 		},
 	})
 
@@ -408,10 +471,19 @@ func samePageFragment(ref, target string) (string, bool) {
 	return "", false
 }
 
-// handleInputEvent 把 gogpu 平台输入事件转换为 DOM 事件并分发，返回是否需要重绘。
-func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) bool {
+// handleInputEvent 把 gogpu 平台输入事件转换为地址栏操作或 DOM 事件，返回是否需要重绘。
+// 窗口模式下顶部 bar.Height 像素属于地址栏，其余事件的 y 坐标平移到页面内容坐标系。
+func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev gpucontext.InputEvent) bool {
+	barH := float64(bar.Height)
 	switch e := ev.(type) {
 	case gpucontext.PointerEvent:
+		if e.Y < barH {
+			if e.Type == gpucontext.PointerDown && e.Button == gpucontext.ButtonLeft {
+				return bar.HandlePointerDown(e.X, e.Y, winWidth)
+			}
+			return true
+		}
+		e.Y -= barH
 		switch e.Type {
 		case gpucontext.PointerMove:
 			if disp.HandlePointerMove(e.X, e.Y) {
@@ -438,18 +510,40 @@ func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) bool {
 		key, code := host.KeyToWeb(e.Key)
 		mods := host.ModsToWeb(e.Mods)
 		if e.Pressed {
-			prevented := disp.HandleKeyDown(key, code, mods)
-			if !prevented && disp.HandleScrollKey(key) {
+			if mods.Ctrl && key == "l" {
+				bar.Focus()
 				return true
 			}
-		} else {
+			if key == "F5" {
+				if bar.OnReload != nil {
+					bar.OnReload()
+				}
+				return true
+			}
+			if bar.HandleKey(key, code, mods) {
+				return true
+			}
+			if disp != nil {
+				prevented := disp.HandleKeyDown(key, code, mods)
+				if !prevented && disp.HandleScrollKey(key) {
+					return true
+				}
+			}
+		} else if disp != nil {
 			disp.HandleKeyUp(key, code, mods)
 		}
 	case gpucontext.CharEvent:
-		if disp.HandleChar(e.Char) {
+		if bar.HandleChar(e.Char) {
+			return true
+		}
+		if disp != nil && disp.HandleChar(e.Char) {
 			return true
 		}
 	case gpucontext.ScrollEvent:
+		if e.Y < barH {
+			return true
+		}
+		e.Y -= barH
 		mode := 0
 		switch e.DeltaMode {
 		case gpucontext.ScrollDeltaLine:
@@ -457,7 +551,7 @@ func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) bool {
 		case gpucontext.ScrollDeltaPage:
 			mode = 2
 		}
-		if disp.HandleWheel(e.X, e.Y, e.DeltaX, e.DeltaY, mode, host.ModsToWeb(e.Modifiers)) {
+		if disp != nil && disp.HandleWheel(e.X, e.Y, e.DeltaX, e.DeltaY, mode, host.ModsToWeb(e.Modifiers)) {
 			return true
 		}
 	}

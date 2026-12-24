@@ -14,12 +14,14 @@ import (
 // 且 cascadia 能正确处理 "button:hover span" 这类祖先伪类组合。
 // 这些属性由 internal/event 在交互状态变化时设置/移除，不暴露给 JS getAttribute。
 const (
-	HoverAttr  = "data-gb-hover"
-	ActiveAttr = "data-gb-active"
-	FocusAttr  = "data-gb-focus"
+	HoverAttr         = "data-gb-hover"
+	ActiveAttr        = "data-gb-active"
+	FocusAttr         = "data-gb-focus"
+	FocusVisibleAttr  = "data-gb-focus-visible"
 )
 
 var dynamicPseudoAttrs = strings.NewReplacer(
+	":focus-visible", "["+FocusVisibleAttr+"]",
 	":hover", "["+HoverAttr+"]",
 	":active", "["+ActiveAttr+"]",
 	":focus", "["+FocusAttr+"]",
@@ -27,11 +29,37 @@ var dynamicPseudoAttrs = strings.NewReplacer(
 
 // compiledRule 是带优先级与源码顺序的已编译规则。
 type compiledRule struct {
-	sel   cascadia.Sel
-	spec  cascadia.Specificity
-	order int
-	decls []Declaration
-	isUA  bool
+	sel    cascadia.Sel
+	spec   cascadia.Specificity
+	order  int
+	decls  []Declaration
+	isUA   bool
+	pseudo string // "" | "before" | "after" | "placeholder"
+}
+
+// compileRules 把样式表中的选择器展开 :is()/:where() 并分离伪元素后编译。
+func compileRules(rules []Rule, startOrder int, isUA bool) []compiledRule {
+	var out []compiledRule
+	order := startOrder
+	for _, r := range rules {
+		for _, sel := range expandSelectorGroups(rewriteRelativeHas(r.Selector)) {
+			base, pseudo := splitPseudoSelector(sel)
+			compiled, err := cascadia.Parse(dynamicPseudoAttrs.Replace(base))
+			if err != nil {
+				continue
+			}
+			out = append(out, compiledRule{
+				sel:    compiled,
+				spec:   compiled.Specificity(),
+				order:  order,
+				decls:  r.Decls,
+				isUA:   isUA,
+				pseudo: pseudo,
+			})
+			order++
+		}
+	}
+	return out
 }
 
 // Engine 持有已解析的样式表，负责为整棵 DOM 树计算样式。
@@ -85,20 +113,8 @@ func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) 
 func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env MediaEnv) *Engine {
 	e := &Engine{mediaEnv: env}
 	order := 0
-	for _, r := range ParseStylesheet(uaStylesheet) {
-		sel, err := cascadia.Parse(dynamicPseudoAttrs.Replace(r.Selector))
-		if err != nil {
-			continue
-		}
-		e.sheetRules = append(e.sheetRules, compiledRule{
-			sel:   sel,
-			spec:  sel.Specificity(),
-			order: order,
-			decls: r.Decls,
-			isUA:  true,
-		})
-		order++
-	}
+	e.sheetRules = append(e.sheetRules, compileRules(ParseStylesheet(uaStylesheet), order, true)...)
+	order += len(e.sheetRules)
 	baseRef := pageRef
 	doc.Walk(func(n *dom.Node) {
 		if n.Type == dom.ElementNode && n.Tag == "base" && baseRef == pageRef {
@@ -132,19 +148,9 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 			return
 		}
 		e.fontFaces = append(e.fontFaces, ParseFontFaces(text)...)
-		for _, r := range ParseStylesheetWithEnv(text, env) {
-			sel, err := cascadia.Parse(dynamicPseudoAttrs.Replace(r.Selector))
-			if err != nil {
-				continue
-			}
-			e.sheetRules = append(e.sheetRules, compiledRule{
-				sel:   sel,
-				spec:  sel.Specificity(),
-				order: order,
-				decls: r.Decls,
-			})
-			order++
-		}
+		compiled := compileRules(ParseStylesheetWithEnv(text, env), order, false)
+		e.sheetRules = append(e.sheetRules, compiled...)
+		order += len(compiled)
 	})
 	return e
 }
@@ -182,19 +188,39 @@ func (e *Engine) Compute(doc *dom.Document) map[*dom.Node]ComputedStyle {
 
 // ComputeWithViewport 按视口尺寸计算 ComputedStyle。
 func (e *Engine) ComputeWithViewport(doc *dom.Document, viewportW, viewportH float64) map[*dom.Node]ComputedStyle {
+	styles, _ := e.ComputeWithPseudo(doc, viewportW, viewportH)
+	return styles
+}
+
+// ComputeWithPseudo 同时计算 DOM 节点样式与 ::before / ::after 伪元素样式。
+func (e *Engine) ComputeWithPseudo(doc *dom.Document, viewportW, viewportH float64) (map[*dom.Node]ComputedStyle, map[*dom.Node]PseudoStyles) {
 	result := make(map[*dom.Node]ComputedStyle)
+	pseudos := make(map[*dom.Node]PseudoStyles)
 	if doc == nil || doc.Root == nil {
-		return result
+		return result, pseudos
 	}
-	computeNode(doc.Root, DefaultStyle(), e.sheetRules, viewportW, viewportH, result)
-	return result
+	computeNode(doc.Root, DefaultStyle(), e.sheetRules, viewportW, viewportH, result, pseudos)
+	return result, pseudos
 }
 
-func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, out map[*dom.Node]ComputedStyle) {
-	computeNodeVars(n, inherited, rules, vw, vh, nil, out)
+func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, out map[*dom.Node]ComputedStyle, pseudos map[*dom.Node]PseudoStyles) {
+	computeNodeVars(n, inherited, rules, vw, vh, nil, out, pseudos)
 }
 
-func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, inheritedVars map[string]string, out map[*dom.Node]ComputedStyle) {
+func sortRules(matched []compiledRule) {
+	sort.SliceStable(matched, func(i, j int) bool {
+		// UA 样式先应用，作者样式后应用并始终覆盖（无论特异性）。
+		if matched[i].isUA != matched[j].isUA {
+			return matched[i].isUA
+		}
+		if matched[i].spec != matched[j].spec {
+			return matched[i].spec.Less(matched[j].spec)
+		}
+		return matched[i].order < matched[j].order
+	})
+}
+
+func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, inheritedVars map[string]string, out map[*dom.Node]ComputedStyle, pseudoOut map[*dom.Node]PseudoStyles) {
 	// 1. 只有可继承属性从父节点继承；盒模型等非继承属性取 UA 初始值。
 	style := DefaultStyle()
 	style.Color = inherited.Color
@@ -233,23 +259,27 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	}
 
 	// 2. 样式表规则，按 specificity 与源码顺序稳定排序；!important 最后覆盖。
-	var matched []compiledRule
+	var matched, beforeRules, afterRules, placeholderRules []compiledRule
 	if n.Type == dom.ElementNode && n.HTMLNode() != nil {
 		for _, r := range rules {
-			if r.sel.Match(n.HTMLNode()) {
+			if !r.sel.Match(n.HTMLNode()) {
+				continue
+			}
+			switch r.pseudo {
+			case "before":
+				beforeRules = append(beforeRules, r)
+			case "after":
+				afterRules = append(afterRules, r)
+			case "placeholder":
+				placeholderRules = append(placeholderRules, r)
+			default:
 				matched = append(matched, r)
 			}
 		}
-		sort.SliceStable(matched, func(i, j int) bool {
-			// UA 样式先应用，作者样式后应用并始终覆盖（无论特异性）。
-			if matched[i].isUA != matched[j].isUA {
-				return matched[i].isUA
-			}
-			if matched[i].spec != matched[j].spec {
-				return matched[i].spec.Less(matched[j].spec)
-			}
-			return matched[i].order < matched[j].order
-		})
+		sortRules(matched)
+		sortRules(beforeRules)
+		sortRules(afterRules)
+		sortRules(placeholderRules)
 		for _, r := range matched {
 			applyDecls(&style, &ctx, vars, normalDecls(r.decls))
 		}
@@ -277,11 +307,98 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 		style.Display = "none"
 	}
 
-	// 若 font-size 已变更，重新按最终字号解析 em 相关的边框与圆角。
+	// 4. 伪元素与 ::placeholder 样式（继承宿主的最终可继承属性）。
+	if n.Type == dom.ElementNode && n.HTMLNode() != nil && pseudoOut != nil {
+		if len(beforeRules) > 0 {
+			if ps := computePseudoStyle(style, vars, beforeRules, vw, vh, n, "before"); ps != nil {
+				p := pseudoOut[n]
+				p.Before = ps
+				pseudoOut[n] = p
+			}
+		}
+		if len(afterRules) > 0 {
+			if ps := computePseudoStyle(style, vars, afterRules, vw, vh, n, "after"); ps != nil {
+				p := pseudoOut[n]
+				p.After = ps
+				pseudoOut[n] = p
+			}
+		}
+		if len(placeholderRules) > 0 && placeholderColorDeclared(placeholderRules) {
+			ps := inheritForPseudo(style)
+			pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+			for _, r := range placeholderRules {
+				applyDecls(&ps, &pctx, cloneVars(vars), normalDecls(r.decls))
+			}
+			for _, r := range placeholderRules {
+				applyDecls(&ps, &pctx, cloneVars(vars), importantDecls(r.decls))
+			}
+			style.PlaceholderColor = ps.Color
+			style.HasPlaceholderColor = true
+		}
+	}
+
 	out[n] = style
 	for _, c := range n.Children {
-		computeNodeVars(c, style, rules, vw, vh, vars, out)
+		computeNodeVars(c, style, rules, vw, vh, vars, out, pseudoOut)
 	}
+}
+
+func cloneVars(vars map[string]string) map[string]string {
+	out := make(map[string]string, len(vars))
+	for k, v := range vars {
+		out[k] = v
+	}
+	return out
+}
+
+func computePseudoStyle(host ComputedStyle, vars map[string]string, rules []compiledRule, vw, vh float64, n *dom.Node, kind string) *ComputedStyle {
+	ps := inheritForPseudo(host)
+	pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+	for _, r := range rules {
+		applyDecls(&ps, &pctx, cloneVars(vars), normalDecls(r.decls))
+	}
+	for _, r := range rules {
+		applyDecls(&ps, &pctx, cloneVars(vars), importantDecls(r.decls))
+	}
+	if ps.Display == "none" || ps.Visibility == "hidden" {
+		return nil
+	}
+	content := pseudoContent(rules, n)
+	if content == "" {
+		return nil
+	}
+	ps.PseudoContent = content
+	return &ps
+}
+
+func pseudoContent(rules []compiledRule, n *dom.Node) string {
+	content := ""
+	for _, r := range rules {
+		for _, d := range normalDecls(r.decls) {
+			if d.Property == "content" {
+				content = resolveContent(d.Value, n)
+			}
+		}
+	}
+	for _, r := range rules {
+		for _, d := range importantDecls(r.decls) {
+			if d.Property == "content" {
+				content = resolveContent(d.Value, n)
+			}
+		}
+	}
+	return content
+}
+
+func placeholderColorDeclared(rules []compiledRule) bool {
+	for _, r := range rules {
+		for _, d := range r.decls {
+			if d.Property == "color" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // applyDecls 先收集自定义属性，再对其余声明展开 var() 并应用。

@@ -74,6 +74,21 @@ type Command struct {
 	BackgroundSize   css.BackgroundSize
 	BackgroundPos    css.BackgroundPosition
 	BackgroundRepeat css.BackgroundRepeat
+
+	// P7-B 表单占位符
+	Placeholder         bool
+	PlaceholderColor    css.Color
+	HasPlaceholderColor bool
+}
+
+// Shift 将指令几何信息整体平移（如为窗口模式地址栏预留顶部空间）。
+func (c *Command) Shift(dx, dy float64) {
+	c.Rect.X += dx
+	c.Rect.Y += dy
+	if c.Clip != nil {
+		c.Clip.X += dx
+		c.Clip.Y += dy
+	}
 }
 
 // Build 遍历布局树，生成绘制指令。
@@ -329,6 +344,9 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			Control:    b.Control,
 			Checked:    checked,
 			Focused:    focused,
+			Placeholder:         b.Placeholder,
+			PlaceholderColor:    b.Style.PlaceholderColor,
+			HasPlaceholderColor: b.Style.HasPlaceholderColor,
 			ZIndex:     z,
 			PaintOrder: order,
 			SubOrder:   fgSub,
