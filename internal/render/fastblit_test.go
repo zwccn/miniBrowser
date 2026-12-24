@@ -1,0 +1,141 @@
+package render
+
+import (
+	"image"
+	"math"
+	"testing"
+
+	"github.com/gogpu/gg"
+	"gobrowser/internal/canvas"
+	"gobrowser/internal/css"
+	"gobrowser/internal/paint"
+)
+
+// TestFillSolidRectPixelEquivalent 验证纯色矩形快速路径与 gg.DrawRectangle+Fill 等价。
+func TestFillSolidRectPixelEquivalent(t *testing.T) {
+	const w, h = 160, 120
+	col := gg.RGBA{R: 0.2, G: 0.5, B: 0.8, A: 0.37}
+	for _, op := range []float64{1, 0.6} {
+		ref := gg.NewContext(w, h)
+		ref.SetRGB(1, 1, 1)
+		ref.DrawRectangle(0, 0, w, h)
+		_ = ref.Fill()
+		ref.SetRGBA(col.R, col.G, col.B, col.A*op)
+		ref.DrawRectangle(10, 8, 120, 90)
+		_ = ref.Fill()
+
+		fast := gg.NewContext(w, h)
+		fast.SetRGB(1, 1, 1)
+		fast.DrawRectangle(0, 0, w, h)
+		_ = fast.Fill()
+		fillSolidRect(fast.ResizeTarget().ImageView(),
+			image.Rect(10, 8, 130, 98), col, op)
+
+		assertNear(t, ref.Image().(*image.RGBA), fast.Image().(*image.RGBA), 2)
+	}
+}
+
+// TestBlendImageScaledPixelEquivalent 验证最近邻缩放合成与 gg.DrawImageEx 等价
+// （复现 zwc.cn 命令 2：800x600 canvas 拉伸到 800x800 并带 overflow 裁剪）。
+func TestBlendImageScaledPixelEquivalent(t *testing.T) {
+	const w, h = 800, 600
+	// 构造有代表性的源位图（节点网络的稀疏连线 + 渐变点）
+	src := gg.NewContext(800, 600)
+	src.Clear()
+	for i := 0; i < 40; i++ {
+		x := float64(i*37 % 780)
+		y := float64(i*53 % 580)
+		src.SetRGBA(0.4, 0.7, 1, 0.25+float64(i%5)*0.12)
+		src.DrawLine(x, y, x+40, y+30)
+		_ = src.Stroke()
+		src.SetRGBA(0.9, 0.6, 0.3, 0.8)
+		src.DrawCircle(x, y, 3)
+		_ = src.Fill()
+	}
+	simg := src.Image().(*image.RGBA)
+
+	clip := &paint.Rect{X: 0, Y: 44, W: 800, H: 556}
+	dx, dy, dw, dh := 0.0, 44.0, 800.0, 800.0
+
+	ref := gg.NewContext(w, h)
+	ref.SetRGB(1, 1, 1)
+	ref.DrawRectangle(0, 0, w, h)
+	_ = ref.Fill()
+	ref.Push()
+	ref.ClipRect(clip.X, clip.Y, clip.W, clip.H)
+	ref.DrawImageEx(gg.ImageBufFromImage(simg), gg.DrawImageOptions{
+		X: dx, Y: dy, DstWidth: dw, DstHeight: dh, Opacity: 1,
+	})
+	ref.Pop()
+
+	fast := gg.NewContext(w, h)
+	fast.SetRGB(1, 1, 1)
+	fast.DrawRectangle(0, 0, w, h)
+	_ = fast.Fill()
+	blendImageScaled(fast.ResizeTarget().ImageView(), simg, dx, dy, dw, dh, clip)
+
+	assertNear(t, ref.Image().(*image.RGBA), fast.Image().(*image.RGBA), 3)
+}
+
+// TestFastPathsCombinedPixelEquivalent 锁定「背景段缓存 + 全屏 Rect + 缩放 Canvas」
+// 组合叠放下与逐条原始路径像素等价（同一命令序列，完全确定性）。
+func TestFastPathsCombinedPixelEquivalent(t *testing.T) {
+	ClearBackdropCache()
+	ClearGradientCache()
+	const w, h = 320, 240
+	clip := &paint.Rect{X: 0, Y: 10, W: w, H: h - 10}
+
+	// 构造一张 320x180 的 canvas 表面（CSS 拉伸到 320x230）
+	surf := canvas.New(320, 180)
+	for i := 0; i < 20; i++ {
+		x, y := float64(i*17%300), float64(i*29%170)
+		surf.Append(canvas.Command{Op: canvas.OpBeginPath})
+		surf.Append(canvas.Command{Op: canvas.OpMoveTo, X: x, Y: y})
+		surf.Append(canvas.Command{Op: canvas.OpLineTo, X: x + 30, Y: y + 20})
+		surf.Append(canvas.Command{
+			Op: canvas.OpStroke, LineWidth: 1.2, Alpha: 1,
+			Stroke: canvas.Color{R: 0.4, G: 0.7, B: 1, A: 0.1 + float64(i%5)*0.08},
+		})
+	}
+
+	cmds := []paint.Command{
+		bgCmd("radial-gradient", paint.Rect{X: 0, Y: 0, W: w, H: h}, clip),
+		{Kind: paint.CmdRect, Rect: paint.Rect{X: 0, Y: 10, W: w, H: h - 10},
+			Color: css.Color{R: 0.05, G: 0.07, B: 0.1, A: 0.85}, Opacity: 1, Clip: clip},
+		{Kind: paint.CmdRect, Rect: paint.Rect{X: 0, Y: 10, W: w, H: h - 10},
+			Color: css.Color{R: 0.2, G: 0.4, B: 0.8, A: 0.25}, Opacity: 1, Clip: clip},
+		{Kind: paint.CmdCanvas, Rect: paint.Rect{X: 0, Y: 10, W: w, H: h - 10},
+			Canvas: surf, Opacity: 1, Clip: clip},
+	}
+	renderOnce := func(backdrop bool) *image.RGBA {
+		c := gg.NewContext(w, h)
+		drawCommands(c, nil, cmds, w, h, nil, backdrop)
+		return c.Image().(*image.RGBA)
+	}
+	plain := renderOnce(false)
+	cached := renderOnce(true)
+	cached2 := renderOnce(true)
+	for _, img := range []*image.RGBA{cached, cached2} {
+		assertNear(t, plain, img, 3)
+	}
+}
+
+func assertNear(t *testing.T, ref, got *image.RGBA, tol int) {
+	t.Helper()
+	maxDiff, maxAt := 0, 0
+	for y := 0; y < ref.Bounds().Dy(); y++ {
+		for x := 0; x < ref.Bounds().Dx(); x++ {
+			o := ref.PixOffset(x, y)
+			for c := 0; c < 4; c++ {
+				d := int(math.Abs(float64(ref.Pix[o+c]) - float64(got.Pix[o+c])))
+				if d > maxDiff {
+					maxDiff = d
+					maxAt = o + c
+				}
+			}
+		}
+	}
+	if maxDiff > tol {
+		t.Errorf("像素偏差 %d/255 (>%d) at %v", maxDiff, tol, maxAt)
+	}
+}

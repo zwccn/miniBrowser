@@ -3,10 +3,12 @@
 package render
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gogpu/gg"
 	"github.com/gogpu/gg/integration/ggcanvas"
@@ -286,10 +288,12 @@ func (fb *FontBook) MeasureTextStyled(s string, fontSize float64, fontWeight int
 
 // Surface 管理 ggcanvas，负责把绘制指令真正光栅化并提交 GPU。
 type Surface struct {
-	Fonts  *FontBook
-	canvas *ggcanvas.Canvas
-	cmds   []paint.Command
-	mu     sync.Mutex
+	Fonts       *FontBook
+	canvas      *ggcanvas.Canvas
+	cmds        []paint.Command
+	mu          sync.Mutex
+	ProfileCmds     bool // 诊断开关：统计每条绘制命令耗时
+	DisableBackdrop bool // 诊断开关：关闭静态背景段合成缓存（A/B 对比）
 }
 
 // NewSurface 创建渲染表面。
@@ -304,16 +308,51 @@ func (s *Surface) SetCommands(cmds []paint.Command) {
 	s.mu.Unlock()
 }
 
+// DrawTimings 记录单帧绘制的分段耗时（用于定位瓶颈，仅诊断开关开启时统计）。
+type DrawTimings struct {
+	Raster  time.Duration // drawCommands 光栅化（CPU 逐命令绘制）
+	Present time.Duration // ggcanvas.Render：FlushGPU + 纹理上传 + 呈现
+	ByKind  map[string]time.Duration // 按命令种类累计的光栅化耗时
+	KindCnt map[string]int           // 按命令种类累计的条数
+	CmdList []string                 // 首帧命令清单（诊断用）
+}
+
+// cmdProfile 在 drawCommands 内按需累计每条命令的耗时（prof==nil 时零开销）。
+type cmdProfile struct {
+	byKind map[string]time.Duration
+	cnt    map[string]int
+	list   []string // 首帧命令清单（诊断用）
+}
+
+func (p *cmdProfile) add(label string, d time.Duration) {
+	if p == nil {
+		return
+	}
+	if p.byKind == nil {
+		p.byKind = make(map[string]time.Duration)
+		p.cnt = make(map[string]int)
+	}
+	p.byKind[label] += d
+	p.cnt[label]++
+}
+
 // Draw 在 gogpu 的 OnDraw 回调中被调用，把缓存的绘制指令提交到 GPU。
 func (s *Surface) Draw(provider gpucontext.DeviceProvider, dc *gogpu.Context) error {
+	_, err := s.DrawProfiled(provider, dc)
+	return err
+}
+
+// DrawProfiled 与 Draw 等价，并额外返回光栅化与呈现两段耗时。
+func (s *Surface) DrawProfiled(provider gpucontext.DeviceProvider, dc *gogpu.Context) (DrawTimings, error) {
+	var timings DrawTimings
 	w, h := dc.Width(), dc.Height()
 	if w <= 0 || h <= 0 {
-		return nil
+		return timings, nil
 	}
 	if s.canvas == nil {
 		cv, err := ggcanvas.New(provider, w, h)
 		if err != nil {
-			return err
+			return timings, err
 		}
 		s.canvas = cv
 	}
@@ -322,19 +361,31 @@ func (s *Surface) Draw(provider gpucontext.DeviceProvider, dc *gogpu.Context) er
 	cmds := s.cmds
 	s.mu.Unlock()
 
-	err := s.canvas.Draw(func(cc *gg.Context) {
-		drawCommands(cc, s.Fonts, cmds, float64(w), float64(h))
-	})
-	if err != nil {
-		return err
+	var prof *cmdProfile
+	if s.ProfileCmds {
+		prof = &cmdProfile{}
 	}
-	return s.canvas.Render(dc.RenderTarget())
+	t0 := time.Now()
+	err := s.canvas.Draw(func(cc *gg.Context) {
+		drawCommands(cc, s.Fonts, cmds, float64(w), float64(h), prof, !s.DisableBackdrop)
+	})
+	timings.Raster = time.Since(t0)
+	if err != nil {
+		return timings, err
+	}
+	t1 := time.Now()
+	err = s.canvas.Render(dc.RenderTarget())
+	timings.Present = time.Since(t1)
+	if prof != nil {
+		timings.ByKind, timings.KindCnt, timings.CmdList = prof.byKind, prof.cnt, prof.list
+	}
+	return timings, err
 }
 
 // RenderToImage 把绘制指令离屏光栅化为 image.Image（便于无窗口验证与导出）。
 func (s *Surface) RenderToImage(cmds []paint.Command, w, h int) image.Image {
 	cc := gg.NewContext(w, h)
-	drawCommands(cc, s.Fonts, cmds, float64(w), float64(h))
+	drawCommands(cc, s.Fonts, cmds, float64(w), float64(h), nil, !s.DisableBackdrop)
 	return cc.Image()
 }
 
@@ -350,17 +401,98 @@ func textVisibleInClip(r paint.Rect, clip *paint.Rect, fontSize float64) bool {
 	return right-left >= 2
 }
 
-// drawCommands 是 GPU 与离屏两条路径共用的绘制逻辑。
-func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h float64) {
-	cc.SetRGB(1, 1, 1) // 白色页面背景
-	cc.DrawRectangle(0, 0, w, h)
-	_ = cc.Fill()
+func cmdKindName(k paint.CommandKind) string {
+	switch k {
+	case paint.CmdRect:
+		return "Rect"
+	case paint.CmdText:
+		return "Text"
+	case paint.CmdLine:
+		return "Line"
+	case paint.CmdBorder:
+		return "Border"
+	case paint.CmdImage:
+		return "Image"
+	case paint.CmdControl:
+		return "Control"
+	case paint.CmdCanvas:
+		return "Canvas"
+	case paint.CmdScrollbar:
+		return "Scrollbar"
+	case paint.CmdShadow:
+		return "Shadow"
+	case paint.CmdBackground:
+		return "Background"
+	case paint.CmdOutline:
+		return "Outline"
+	case paint.CmdTextShadow:
+		return "TextShadow"
+	case paint.CmdSelectPopup:
+		return "SelectPopup"
+	default:
+		return "Unknown"
+	}
+}
 
-	for _, cmd := range cmds {
+// drawCommands 是 GPU 与离屏两条路径共用的绘制逻辑。
+// prof 非 nil 时按命令种类累计耗时；backdrop 开启静态全屏背景段合成缓存。
+func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h float64, prof *cmdProfile, backdrop bool) {
+	// 开启背景段缓存时，先解析连续静态全屏背景段；命中后用整数 Pix 直访
+	// 一次性 source-over 到目标 pixmap，绕过 cc.DrawImageEx 的慢路径。
+	var segs map[int]backdropSegment
+	var dst *image.RGBA
+	if backdrop {
+		segs = collectBackdropSegments(cmds, w, h, true)
+		dst = cc.ResizeTarget().ImageView()
+	}
+
+	tWhite := time.Now()
+	if dst != nil {
+		// 白色不透明背景即全 0xFF（RGBA 全 255），直接整块填充目标 pixmap，
+		// 绕过 cc.DrawRectangle+Fill 的多边形光栅化（800x556 约 18.8ms）。
+		for i := range dst.Pix {
+			dst.Pix[i] = 0xFF
+		}
+		cc.ResizeTarget().NotifyPixelsChanged()
+	} else {
+		cc.SetRGB(1, 1, 1) // 白色页面背景
+		cc.DrawRectangle(0, 0, w, h)
+		_ = cc.Fill()
+	}
+	prof.add("BgWhite", time.Since(tWhite))
+
+	for i := 0; i < len(cmds); {
+		cmd := cmds[i]
+		if seg, ok := segs[i]; ok {
+			cmdStart := time.Now()
+			blendPremulOver(dst, seg.img, seg.rect)
+			cc.ResizeTarget().NotifyPixelsChanged()
+			prof.add("Backdrop/cached", time.Since(cmdStart))
+			i = seg.end
+			continue
+		}
 		// gg 软件后端的位图文本快速路径不遵守 ClipRect，
 		// 对与裁剪区相交不足半行的文本直接丢弃，避免溢出边界。
 		if cmd.Kind == paint.CmdText && cmd.Clip != nil && !textVisibleInClip(cmd.Rect, cmd.Clip, cmd.FontSize) {
+			i++
 			continue
+		}
+		cmdStart := time.Now()
+		label := cmdKindName(cmd.Kind)
+		skipTotal := false
+		if cmd.Kind == paint.CmdBackground {
+			switch {
+			case cmd.MaskRadial != nil:
+				label = "Background/masked"
+			case cmd.BgRadial != nil:
+				label = "Background/radial"
+			case cmd.BgConic != nil:
+				label = "Background/conic"
+			case cmd.BackgroundGrad != nil:
+				label = "Background/linear"
+			case cmd.Image != nil:
+				label = "Background/url"
+			}
 		}
 		transformed := cmd.HasTransform
 		if transformed {
@@ -381,12 +513,37 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
 		switch cmd.Kind {
 		case paint.CmdRect:
-			if cmd.Radius > 0 {
-				cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
+			// 轴对齐、无圆角、无变换/裁剪/滤镜/混合的大面积纯色矩形走 Pix 直访，
+			// 绕过 gg 的 DrawRectangle+Fill 多边形光栅化（全屏 800x556 单条约 20ms）。
+			if dst != nil && cmd.Radius == 0 && !cmd.HasTransform && clipCoversRect(cmd.Clip, cmd.Rect) &&
+				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Opacity > 0 &&
+				cmd.Rect.W >= 200 && cmd.Rect.H >= 200 {
+				fillSolidRect(dst,
+					image.Rect(int(cmd.Rect.X), int(cmd.Rect.Y),
+						int(cmd.Rect.X+cmd.Rect.W+0.5), int(cmd.Rect.Y+cmd.Rect.H+0.5)),
+					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: cmd.Color.A}, cmd.Opacity)
+				cc.ResizeTarget().NotifyPixelsChanged()
+				if prof != nil {
+					label = "Rect/fast"
+				}
 			} else {
-				cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+				if cmd.Radius > 0 {
+					cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
+				} else {
+					cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+				}
+				_ = cc.Fill()
+				if prof != nil {
+					switch {
+					case cmd.Rect.W >= 400 && cmd.Rect.H >= 400:
+						label = "Rect/full"
+					case cmd.Radius > 0:
+						label = "Rect/round"
+					default:
+						label = "Rect/plain"
+					}
+				}
 			}
-			_ = cc.Fill()
 		case paint.CmdText:
 			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移
 			drawTextRun(cc, fonts, cmd, cmd.Color, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
@@ -417,12 +574,32 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			drawControl(cc, fonts, cmd)
 		case paint.CmdCanvas:
 			if cmd.Canvas != nil && cmd.Rect.W > 0 && cmd.Rect.H > 0 {
+				tGen := time.Now()
 				img := applyFilterImage(renderCanvas(cmd.Canvas, fonts), cmd.Filter)
-				cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
-					X: cmd.Rect.X, Y: cmd.Rect.Y,
-					DstWidth: cmd.Rect.W, DstHeight: cmd.Rect.H,
-					Opacity: cmd.Opacity,
-				})
+				tBlit := time.Now()
+				fast := false
+				if rgba, ok := img.(*image.RGBA); ok && dst != nil && cmd.Opacity == 1 &&
+					!cmd.HasTransform && cmd.BlendMode == "" && cmd.Filter == "" {
+					blendImageScaled(dst, rgba, cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Clip)
+					cc.ResizeTarget().NotifyPixelsChanged()
+					fast = true
+				}
+				if !fast {
+					cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
+						X: cmd.Rect.X, Y: cmd.Rect.Y,
+						DstWidth: cmd.Rect.W, DstHeight: cmd.Rect.H,
+						Opacity: cmd.Opacity,
+					})
+				}
+				if prof != nil {
+					prof.add("Canvas/gen", tBlit.Sub(tGen))
+					if fast {
+						prof.add("Canvas/fast", time.Since(tBlit))
+					} else {
+						prof.add("Canvas/blit", time.Since(tBlit))
+					}
+					skipTotal = true
+				}
 			}
 		case paint.CmdSelectPopup:
 			drawSelectPopup(cc, fonts, cmd)
@@ -467,5 +644,16 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		if transformed {
 			cc.Pop()
 		}
+		d := time.Since(cmdStart)
+		if !skipTotal {
+			prof.add(label, d)
+		}
+		if prof != nil && len(prof.list) < 80 {
+			prof.list = append(prof.list, fmt.Sprintf("%2d %-20s z=%-4d rect=(%.0f,%.0f,%.0f,%.0f) op=%.2f mask=%v rad=%v grad=%v dur=%.2fms",
+				len(prof.list), label, cmd.ZIndex, cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H,
+				cmd.Opacity, cmd.MaskRadial != nil, cmd.BgRadial != nil, cmd.BackgroundGrad != nil,
+				float64(d)/float64(time.Millisecond)))
+		}
+		i++
 	}
 }

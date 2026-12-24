@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -132,6 +133,9 @@ func main() {
 	darkMode := flag.Bool("dark-mode", false, "模拟 prefers-color-scheme: dark 媒体查询")
 	logFile := flag.String("log", "", "将运行日志写入指定文件（无控制台窗口时便于排错）")
 	dumpLayout := flag.Bool("dump", false, "离屏模式下输出布局盒几何（用于与 Chrome 对比）")
+	profile := flag.Bool("profile", false, "输出逐帧分段渲染耗时到日志（性能诊断）")
+	profileFrames := flag.Int("profile-frames", 0, "窗口模式下采集指定帧分段耗时后自动退出（0 为不限）")
+	noBackdrop := flag.Bool("no-backdrop", false, "关闭静态背景段合成缓存（A/B 对比用）")
 	flag.Parse()
 	winW, winH := *winWFlag, *winHFlag
 	if *logFile != "" {
@@ -155,6 +159,7 @@ func main() {
 		log.Println("未找到系统 CJK 字体，仅使用内嵌拉丁字库")
 	}
 	surface := render.NewSurface(fonts)
+	surface.DisableBackdrop = *noBackdrop
 	var player base.MediaPlayer = base.NoopMediaPlayer{}
 	_ = player
 
@@ -315,6 +320,7 @@ func main() {
 		s.pageStart = time.Now()
 		fonts.ClearCustomFonts()
 		render.ClearGradientCache()
+		render.ClearBackdropCache()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
 		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
 		s.animator.Apply(doc, initStyles, 0)
@@ -558,6 +564,42 @@ func main() {
 		return
 	}
 
+	// 分段打点状态：仅在 -profile 时启用，把一帧拆成 帧间隔 / 管线(pipe) /
+	// 光栅化(raster) / 呈现(present) / 其余(等待+帧门控) 五段，定位 459ms 的真实去向。
+	var profLastFrame time.Time
+	var profFrames int
+	var profSum struct{ frame, pipe, raster, present float64 }
+	profByKind := make(map[string]float64)
+	profKindCnt := make(map[string]int)
+	if *profile {
+		surface.ProfileCmds = true
+	}
+	profReport := func() {
+		if profFrames == 0 {
+			return
+		}
+		n := float64(profFrames)
+		f, p, r, pr := profSum.frame/n, profSum.pipe/n, profSum.raster/n, profSum.present/n
+		rest := f - p - r - pr
+		if rest < 0 {
+			rest = 0
+		}
+		log.Printf("[profile] frames=%d avg frame=%.1fms pipe=%.1fms raster=%.1fms present=%.1fms rest=%.1fms (fps=%.1f)",
+			profFrames, f, p, r, pr, rest, 1000/f)
+		type kv struct {
+			k string
+			v float64
+		}
+		ranked := make([]kv, 0, len(profByKind))
+		for k, v := range profByKind {
+			ranked = append(ranked, kv{k, v / n})
+		}
+		sort.Slice(ranked, func(i, j int) bool { return ranked[i].v > ranked[j].v })
+		for _, item := range ranked {
+			log.Printf("[profile]   %-20s %7.1fms/frame  x%d", item.k, item.v, profKindCnt[item.k]/profFrames)
+		}
+	}
+
 	var h *host.Host
 	lastTitle := cur.doc.Title()
 	h = host.New(lastTitle, winW, winH, *gpuAPI, host.Callbacks{
@@ -577,11 +619,52 @@ func main() {
 				rebuild(dc.Width(), contentH)
 			}
 			refreshCommands(dc.Width(), dc.Height())
+			pipe := time.Since(frameStart)
 			if fps.Enabled() {
-				fps.Record(time.Since(frameStart), len(pageCmds))
+				fps.Record(pipe, len(pageCmds))
 			}
-			if err := surface.Draw(h.App().GPUContextProvider(), dc); err != nil {
+			var timings render.DrawTimings
+			var err error
+			if *profile {
+				timings, err = surface.DrawProfiled(h.App().GPUContextProvider(), dc)
+			} else {
+				err = surface.Draw(h.App().GPUContextProvider(), dc)
+			}
+			if err != nil {
 				log.Printf("绘制失败: %v", err)
+			}
+			if *profile {
+				now := time.Now()
+				if !profLastFrame.IsZero() {
+					dt := now.Sub(profLastFrame)
+					if dt > 0 && dt < time.Second {
+						ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+						profSum.frame += ms(dt)
+						profSum.pipe += ms(pipe)
+						profSum.raster += ms(timings.Raster)
+						profSum.present += ms(timings.Present)
+						if profFrames == 1 {
+							for _, line := range timings.CmdList {
+								log.Printf("[cmd] %s", line)
+							}
+						}
+						for k, v := range timings.ByKind {
+							profByKind[k] += float64(v) / float64(time.Millisecond)
+						}
+						for k, c := range timings.KindCnt {
+							profKindCnt[k] += c
+						}
+						profFrames++
+						if profFrames%10 == 0 {
+							profReport()
+						}
+						if *profileFrames > 0 && profFrames >= *profileFrames {
+							profReport()
+							h.App().Quit()
+						}
+					}
+				}
+				profLastFrame = now
 			}
 		},
 		OnResize: func(w, height int) {
