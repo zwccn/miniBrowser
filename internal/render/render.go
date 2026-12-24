@@ -31,6 +31,11 @@ type FontBook struct {
 	custom  map[string]*text.FontSource // @font-face 自定义字体：family|weightClass|italic
 	mu      sync.Mutex
 	faces   map[faceKey]text.Face
+
+	// 文本度量缓存：布局阶段对相同片段重复调用 MeasureText，
+	// 尤其在动画帧间文本不变时命中率极高。
+	measureMu sync.Mutex
+	measure   map[measureKey][2]float64
 }
 
 type fontKey struct{ bold, italic, mono bool }
@@ -40,6 +45,15 @@ type faceKey struct {
 	bold, italic, mono bool
 	family             string
 }
+
+type measureKey struct {
+	s                  string
+	size               float64
+	weight             int
+	italic, mono       bool
+}
+
+const measureCacheCap = 8192
 
 // NewFontBook 使用 gofont 内嵌 TTF 初始化，并自动探测系统 CJK 字体（若存在）。
 func NewFontBook() (*FontBook, error) {
@@ -55,6 +69,7 @@ func NewFontBookWithCJK(cjkPath string) (*FontBook, error) {
 		cjk:     loadCJKSources(cjkPath),
 		custom:  make(map[string]*text.FontSource),
 		faces:   make(map[faceKey]text.Face),
+		measure: make(map[measureKey][2]float64),
 	}
 	ttfs := map[fontKey][]byte{
 		{false, false, false}: goregular.TTF,
@@ -161,6 +176,9 @@ func (fb *FontBook) RegisterFontFace(data []byte, family string, weight int, ita
 	}
 	fb.custom[key] = src
 	fb.faces = make(map[faceKey]text.Face)
+	fb.measureMu.Lock()
+	fb.measure = make(map[measureKey][2]float64)
+	fb.measureMu.Unlock()
 	return nil
 }
 
@@ -173,6 +191,9 @@ func (fb *FontBook) ClearCustomFonts() {
 	}
 	fb.custom = make(map[string]*text.FontSource)
 	fb.faces = make(map[faceKey]text.Face)
+	fb.measureMu.Lock()
+	fb.measure = make(map[measureKey][2]float64)
+	fb.measureMu.Unlock()
 }
 
 func normalizeFamily(family string) string {
@@ -240,13 +261,26 @@ func (fb *FontBook) MeasureText(s string, fontSize float64, fontWeight int) (flo
 	return fb.MeasureTextStyled(s, fontSize, fontWeight, false, false)
 }
 
-// MeasureTextStyled 实现 layout.StyledMeasurer。
+// MeasureTextStyled 实现 layout.StyledMeasurer，带结果缓存。
 func (fb *FontBook) MeasureTextStyled(s string, fontSize float64, fontWeight int, italic, mono bool) (float64, float64) {
+	k := measureKey{s: s, size: fontSize, weight: fontWeight, italic: italic, mono: mono}
+	fb.measureMu.Lock()
+	if v, ok := fb.measure[k]; ok {
+		fb.measureMu.Unlock()
+		return v[0], v[1]
+	}
+	fb.measureMu.Unlock()
 	face := fb.FaceStyled(fontSize, fontWeight >= 600, italic, mono)
 	w, h := text.Measure(s, face)
 	if h <= 0 {
 		h = fontSize * 1.2
 	}
+	fb.measureMu.Lock()
+	if len(fb.measure) >= measureCacheCap {
+		fb.measure = make(map[measureKey][2]float64)
+	}
+	fb.measure[k] = [2]float64{w, h}
+	fb.measureMu.Unlock()
 	return w, h
 }
 

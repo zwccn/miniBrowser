@@ -2,7 +2,6 @@ package render
 
 import (
 	"image"
-	"image/color"
 	"math"
 
 	"github.com/gogpu/gg"
@@ -79,25 +78,25 @@ func drawBoxShadow(cc *gg.Context, cmd paint.Command) {
 			}
 			img := image.NewRGBA(image.Rect(0, 0, bw, bh))
 			cr, cg, cb, ca := col.R, col.G, col.B, col.A
+			ir, ig, ib := uint8(clampAlpha(cr)*255), uint8(clampAlpha(cg)*255), uint8(clampAlpha(cb)*255)
+			invReach := 1 / reach
+			px8, py8, pw8, ph8 := cmd.Rect.X+sh.OffsetX, cmd.Rect.Y+sh.OffsetY, cmd.Rect.W, cmd.Rect.H
+			pix, stride := img.Pix, img.Stride
 			for iy := 0; iy < bh; iy++ {
 				py := float64(by+iy) + 0.5
+				row := iy * stride
 				for ix := 0; ix < bw; ix++ {
 					px := float64(bx+ix) + 0.5
-					sd := roundedRectSDF(px, py, cmd.Rect.X+sh.OffsetX, cmd.Rect.Y+sh.OffsetY,
-						cmd.Rect.W, cmd.Rect.H, radius)
+					sd := roundedRectSDF(px, py, px8, py8, pw8, ph8, radius)
 					if sd <= 0 || sd >= reach {
 						continue
 					}
-					t := sd / reach
+					t := sd * invReach
 					// 边缘 1px 内线性淡入消除整数像素锯齿，整体二次衰减。
 					edgeFade := math.Min(1, sd)
 					a := ca * 0.42 * edgeFade * (1 - t) * (1 - t)
-					img.SetRGBA(ix, iy, color.RGBA{
-						R: uint8(clampAlpha(cr) * 255),
-						G: uint8(clampAlpha(cg) * 255),
-						B: uint8(clampAlpha(cb) * 255),
-						A: uint8(clampAlpha(a) * 255),
-					})
+					off := row + ix*4
+					pix[off], pix[off+1], pix[off+2], pix[off+3] = ir, ig, ib, uint8(clampAlpha(a)*255)
 				}
 			}
 			cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{X: float64(bx), Y: float64(by), Opacity: 1})
@@ -318,23 +317,31 @@ func drawBackgroundWithRadialMask(cc *gg.Context, cmd paint.Command) {
 		ry = 1
 	}
 	stops := css.ResolveGradientStops(g.Stops, rx)
+	// 以 t²=dx²+dy² 为索引预计算 1024 级 mask alpha LUT：
+	// 内循环无需 math.Sqrt 与色标搜索，仅对实际有像素的网格线做一次乘法。
+	const lutN = 1024
+	var lut [lutN + 1]float64
+	for i := 0; i <= lutN; i++ {
+		lut[i] = clampAlpha(sampleGradientStops(stops, math.Sqrt(float64(i)/lutN)).A)
+	}
 	dx2 := make([]float64, iw)
 	for x := 0; x < iw; x++ {
 		d := (float64(x) + 0.5 - cx) / rx
 		dx2[x] = d * d
 	}
+	pix, stride := img.Pix, img.Stride
 	for y := 0; y < ih; y++ {
 		dy := (float64(y) + 0.5 - cy) / ry
 		dy2 := dy * dy
+		row := y * stride
 		for x := 0; x < iw; x++ {
-			p := img.RGBAAt(x, y)
-			if p.A == 0 {
+			off := row + x*4
+			a := pix[off+3]
+			if a == 0 {
 				continue
 			}
-			t := math.Sqrt(dx2[x] + dy2)
-			maskA := sampleGradientStops(stops, clampAlpha(t)).A
-			p.A = uint8(float64(p.A) * clampAlpha(maskA))
-			img.SetRGBA(x, y, p)
+			mi := int(clampAlpha(dx2[x]+dy2) * lutN)
+			pix[off+3] = uint8(float64(a) * lut[mi])
 		}
 	}
 	cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
@@ -441,6 +448,10 @@ func renderGradient(g *css.LinearGradient, w, h float64) image.Image {
 	if iw <= 0 || ih <= 0 || len(g.Stops) == 0 {
 		return nil
 	}
+	key := linearKey(g, iw, ih)
+	if cached := gradientCacheGet(key); cached != nil {
+		return cached
+	}
 	img := image.NewRGBA(image.Rect(0, 0, iw, ih))
 	rad := g.Angle * math.Pi / 180
 	dx, dy := math.Sin(rad), -math.Cos(rad)
@@ -450,18 +461,21 @@ func renderGradient(g *css.LinearGradient, w, h float64) image.Image {
 	}
 	stops := css.ResolveGradientStops(g.Stops, lineLen)
 	cx, cy := float64(iw)/2, float64(ih)/2
+	invLen := 1 / lineLen
+	pix, stride := img.Pix, img.Stride
 	for y := 0; y < ih; y++ {
+		rowTerm := (float64(y)+0.5-cy)*dy*invLen + 0.5
 		for x := 0; x < iw; x++ {
-			t := ((float64(x)+0.5-cx)*dx + (float64(y)+0.5-cy)*dy) / lineLen + 0.5
+			t := (float64(x)+0.5-cx)*dx*invLen + rowTerm
 			col := sampleGradientStops(stops, clampAlpha(t))
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(clampAlpha(col.R) * 255),
-				G: uint8(clampAlpha(col.G) * 255),
-				B: uint8(clampAlpha(col.B) * 255),
-				A: uint8(clampAlpha(col.A) * 255),
-			})
+			off := y*stride + x*4
+			pix[off] = uint8(clampAlpha(col.R) * 255)
+			pix[off+1] = uint8(clampAlpha(col.G) * 255)
+			pix[off+2] = uint8(clampAlpha(col.B) * 255)
+			pix[off+3] = uint8(clampAlpha(col.A) * 255)
 		}
 	}
+	gradientCachePut(key, img)
 	return img
 }
 
@@ -471,6 +485,10 @@ func renderRadialGradient(g *css.RadialGradient, w, h float64) image.Image {
 	iw, ih := int(math.Ceil(w)), int(math.Ceil(h))
 	if iw < 1 || ih < 1 || len(g.Stops) == 0 {
 		return nil
+	}
+	key := radialKey(g, w, h, iw, ih)
+	if cached := gradientCacheGet(key); cached != nil {
+		return cached
 	}
 	img := image.NewRGBA(image.Rect(0, 0, iw, ih))
 	cx, cy := g.CX*w, g.CY*h
@@ -497,20 +515,23 @@ func renderRadialGradient(g *css.RadialGradient, w, h float64) image.Image {
 		ry = 1
 	}
 	stops := css.ResolveGradientStops(g.Stops, rx)
+	invRx, invRy := 1/rx, 1/ry
+	pix, stride := img.Pix, img.Stride
 	for y := 0; y < ih; y++ {
+		dy := (float64(y) + 0.5 - cy) * invRy
+		dy2 := dy * dy
 		for x := 0; x < iw; x++ {
-			dx := (float64(x) + 0.5 - cx) / rx
-			dy := (float64(y) + 0.5 - cy) / ry
-			t := math.Sqrt(dx*dx + dy*dy)
+			dx := (float64(x) + 0.5 - cx) * invRx
+			t := math.Sqrt(dx*dx + dy2)
 			col := sampleGradientStops(stops, clampAlpha(t))
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(clampAlpha(col.R) * 255),
-				G: uint8(clampAlpha(col.G) * 255),
-				B: uint8(clampAlpha(col.B) * 255),
-				A: uint8(clampAlpha(col.A) * 255),
-			})
+			off := y*stride + x*4
+			pix[off] = uint8(clampAlpha(col.R) * 255)
+			pix[off+1] = uint8(clampAlpha(col.G) * 255)
+			pix[off+2] = uint8(clampAlpha(col.B) * 255)
+			pix[off+3] = uint8(clampAlpha(col.A) * 255)
 		}
 	}
+	gradientCachePut(key, img)
 	return img
 }
 
@@ -520,12 +541,18 @@ func renderConicGradient(g *css.ConicGradient, w, h float64) image.Image {
 	if iw < 1 || ih < 1 {
 		iw, ih = 1, 1
 	}
+	key := conicKey(g, iw, ih)
+	if cached := gradientCacheGet(key); cached != nil {
+		return cached
+	}
 	img := image.NewRGBA(image.Rect(0, 0, iw, ih))
 	cx, cy := w/2, h/2
 	from := g.FromAngle / 360
+	pix, stride := img.Pix, img.Stride
 	for y := 0; y < ih; y++ {
+		dy := float64(y) + 0.5 - cy
 		for x := 0; x < iw; x++ {
-			dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
+			dx := float64(x) + 0.5 - cx
 			// CSS 角度：0deg 指向上，顺时针增加
 			deg := math.Atan2(dx, -dy) * 180 / math.Pi
 			if deg < 0 {
@@ -534,14 +561,14 @@ func renderConicGradient(g *css.ConicGradient, w, h float64) image.Image {
 			t := deg/360 - from
 			t -= math.Floor(t)
 			c := sampleGradientStops(g.Stops, t)
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(clamp01(c.R) * 255 + 0.5),
-				G: uint8(clamp01(c.G) * 255 + 0.5),
-				B: uint8(clamp01(c.B) * 255 + 0.5),
-				A: uint8(clamp01(c.A) * 255 + 0.5),
-			})
+			off := y*stride + x*4
+			pix[off] = uint8(clamp01(c.R) * 255 + 0.5)
+			pix[off+1] = uint8(clamp01(c.G) * 255 + 0.5)
+			pix[off+2] = uint8(clamp01(c.B) * 255 + 0.5)
+			pix[off+3] = uint8(clamp01(c.A) * 255 + 0.5)
 		}
 	}
+	gradientCachePut(key, img)
 	return img
 }
 

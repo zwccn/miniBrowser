@@ -314,6 +314,7 @@ func main() {
 		s.animator = css.NewAnimator(cssEngine.Keyframes())
 		s.pageStart = time.Now()
 		fonts.ClearCustomFonts()
+		render.ClearGradientCache()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
 		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
 		s.animator.Apply(doc, initStyles, 0)
@@ -402,6 +403,8 @@ func main() {
 
 	// 窗口模式地址栏；离屏 PNG 模式不显示。
 	bar := browser.NewBar()
+	// FPS 性能面板：F12 切换，右上角 HUD 覆盖层（不参与页面布局）。
+	fps := &browser.FPSMeter{}
 	bar.OnBack = func() { historyControl("back", "", 0) }
 	bar.OnForward = func() { historyControl("forward", "", 0) }
 	bar.OnReload = func() {
@@ -472,13 +475,18 @@ func main() {
 		}
 		return pageCmds
 	}
+	var cmdsBuf []paint.Command // 复用缓冲，避免每帧分配整页指令数组
 	refreshCommands := func(winWidth, totalH int) {
-		cmds := make([]paint.Command, len(pageCmds))
+		if cap(cmdsBuf) < len(pageCmds) {
+			cmdsBuf = make([]paint.Command, len(pageCmds))
+		}
+		cmds := cmdsBuf[:len(pageCmds)]
 		copy(cmds, pageCmds)
 		for i := range cmds {
 			cmds[i].Shift(0, float64(bar.Height))
 		}
 		cmds = append(cmds, bar.Commands(winWidth, totalH, fonts)...)
+		cmds = append(cmds, fps.Commands(winWidth, bar.Height)...)
 		surface.SetCommands(cmds)
 	}
 
@@ -554,6 +562,7 @@ func main() {
 	lastTitle := cur.doc.Title()
 	h = host.New(lastTitle, winW, winH, *gpuAPI, host.Callbacks{
 		OnDraw: func(dc *gogpu.Context) {
+			frameStart := time.Now()
 			if cur != nil {
 				if title := cur.doc.Title(); title != lastTitle {
 					h.SetTitle(title)
@@ -568,6 +577,9 @@ func main() {
 				rebuild(dc.Width(), contentH)
 			}
 			refreshCommands(dc.Width(), dc.Height())
+			if fps.Enabled() {
+				fps.Record(time.Since(frameStart), len(pageCmds))
+			}
 			if err := surface.Draw(h.App().GPUContextProvider(), dc); err != nil {
 				log.Printf("绘制失败: %v", err)
 			}
@@ -584,6 +596,14 @@ func main() {
 			}
 		},
 		OnInput: func(ev gpucontext.InputEvent) {
+			// F12 切换右上角 FPS 面板（浏览器快捷键，不派发给页面脚本）。
+			if ke, ok := ev.(gpucontext.KeyEvent); ok && ke.Pressed {
+				if key, _ := host.KeyToWeb(ke.Key); key == "F12" {
+					fps.Toggle()
+					h.RequestRedraw()
+					return
+				}
+			}
 			paste := func() string {
 				s, err := h.ClipboardRead()
 				if err != nil {
@@ -625,7 +645,7 @@ func main() {
 			}
 			bar.CanBack = histIdx > 0
 			bar.CanForward = histIdx >= 0 && histIdx < len(hist)-1
-			if dirty {
+			if dirty || fps.Enabled() {
 				h.RequestRedraw()
 			}
 		},
