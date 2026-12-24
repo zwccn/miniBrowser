@@ -402,6 +402,9 @@ type ComputedStyle struct {
 	BackgroundSize  BackgroundSize
 	BackgroundPos   BackgroundPosition
 	BackgroundRepeat BackgroundRepeat
+	BackgroundLayers []BackgroundLayer // 多背景图层（CSS Backgrounds L3）
+	BackgroundClip   string            // border-box | padding-box | content-box
+	BackgroundOrigin string            // border-box | padding-box | content-box
 	OutlineStyle    string
 	OutlineWidth    float64
 	OutlineColor    Color
@@ -490,6 +493,8 @@ func DefaultStyle() ComputedStyle {
 		BackgroundImage: BackgroundImage{Kind: "none"},
 		BackgroundSize:  BackgroundSize{Kind: "auto"},
 		BackgroundRepeat: BackgroundRepeat{X: true, Y: true},
+		BackgroundClip:   "border-box",
+		BackgroundOrigin: "padding-box",
 		OutlineStyle:   "none",
 		Cursor:         "auto",
 
@@ -660,18 +665,16 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			if col, ok := ParseColor(v); ok {
 				s.Color = col
 			}
-		case "background", "background-color":
-			if d.Property == "background" {
-				img := ParseBackgroundImage(v)
-				if img.Kind != "none" {
-					s.BackgroundImage = img
-				}
-				if strings.Contains(strings.ToLower(v), "no-repeat") ||
-					strings.Contains(strings.ToLower(v), "repeat-x") ||
-					strings.Contains(strings.ToLower(v), "repeat-y") {
-					s.BackgroundRepeat = ParseBackgroundRepeat(v)
-				}
+		case "background":
+			applyBackgroundProperty(s, "background", v)
+			if v == "none" {
+				s.BackgroundColor = Color{}
+			} else if n := len(s.BackgroundLayers); n > 0 && s.BackgroundLayers[n-1].HasColor {
+				s.BackgroundColor = s.BackgroundLayers[n-1].Color
+			} else if col, ok := ParseColor(v); ok {
+				s.BackgroundColor = col
 			}
+		case "background-color":
 			if v == "none" {
 				s.BackgroundColor = Color{}
 			} else if col, ok := ParseColor(v); ok {

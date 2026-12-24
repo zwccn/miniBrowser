@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-B · 响应式图片与多背景</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: "Segoe UI", sans-serif; background: #eef2f8; color: #1b2430; }
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  .row { display: flex; gap: 14px; margin-bottom: 14px; }
+  .card { flex: 1; padding: 12px; border: 1px solid #cfd8e8; border-radius: 8px; background: #fff; }
+  .card h2 { margin: 0 0 8px; font-size: 14px; }
+  .multi {
+    height: 72px; border: 6px solid #d0d8e8;
+    background:
+      linear-gradient(45deg, rgba(255,255,255,.7) 25%, transparent 25%, transparent 75%, rgba(255,255,255,.7) 75%) 0 0 / 20px 20px,
+      conic-gradient(from 45deg, #ff6b6b, #ffd93d, #6bcb77, #4d96ff, #ff6b6b);
+  }
+  .clip { height: 44px; border: 6px dashed #1e5eff; padding: 8px;
+          background: linear-gradient(90deg, #7b4dff, #2b7fff) padding-box;
+          background-clip: padding-box; }
+  .conic { height: 44px; border-radius: 50%; width: 44px;
+           background: conic-gradient(from 90deg, #12b886, #ff3d77, #ffd43b, #12b886); }
+  .pic { width: 100%; height: 60px; border-radius: 6px; display: block; }
+  .note { font-size: 12px; color: #5a6780; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<h1>P7-B · 响应式图片与多背景</h1>
+<div class="row">
+  <div class="card">
+    <h2>多背景 + conic-gradient</h2>
+    <div class="multi"></div>
+    <p class="note">首层棋盘格在上，conic-gradient 在下</p>
+  </div>
+  <div class="card">
+    <h2>background-clip / origin</h2>
+    <div class="clip"></div>
+    <p class="note">渐变从 padding-box 起绘并裁剪至 padding-box</p>
+    <div class="conic"></div>
+  </div>
+</div>
+<div class="row">
+  <div class="card">
+    <h2>picture / srcset / sizes</h2>
+    <picture>
+      <source media="(max-width: 600px)" srcset="sample.png 480w, sample.png 800w" sizes="480px">
+      <source media="(min-width: 601px)" srcset="sample.png" type="image/png">
+      <img class="pic" src="sample.png" alt="响应式图片">
+    </picture>
+    <p class="note">按视口宽度选择 source 与候选资源</p>
+  </div>
+  <div class="card">
+    <h2>loading="lazy"</h2>
+    <img class="pic" src="sample.png" loading="lazy" alt="延迟加载">
+    <p class="note">视口外图片延迟到滚动进入再加载</p>
+  </div>
+</div>
+</body>
+</html>

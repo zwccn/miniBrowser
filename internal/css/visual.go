@@ -204,12 +204,13 @@ func parseGradientStop(s string) (GradientStop, bool) {
 
 // BackgroundImage 描述 CSS background-image。
 type BackgroundImage struct {
-	Kind     string // "none" | "url" | "linear-gradient"
+	Kind     string // "none" | "url" | "linear-gradient" | "conic-gradient"
 	URL      string
 	Gradient *LinearGradient
+	Conic    *ConicGradient
 }
 
-// ParseBackgroundImage 解析 background-image 属性值（支持单图 url() 与 linear-gradient()）。
+// ParseBackgroundImage 解析 background-image 属性值（支持 url() 与 linear/conic-gradient()）。
 func ParseBackgroundImage(s string) BackgroundImage {
 	s = strings.TrimSpace(s)
 	if s == "" || strings.EqualFold(s, "none") {
@@ -218,6 +219,11 @@ func ParseBackgroundImage(s string) BackgroundImage {
 	if strings.HasPrefix(strings.ToLower(s), "linear-gradient(") {
 		if g, ok := ParseLinearGradient(s); ok {
 			return BackgroundImage{Kind: "linear-gradient", Gradient: g}
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(s), "conic-gradient(") {
+		if g, ok := ParseConicGradient(s); ok {
+			return BackgroundImage{Kind: "conic-gradient", Conic: g}
 		}
 	}
 	low := strings.ToLower(s)

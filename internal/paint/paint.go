@@ -70,8 +70,10 @@ type Command struct {
 	OutlineOffset    float64
 	OutlineColor     css.Color
 	OutlineStyle     string
-	BackgroundKind   string // "none" | "url" | "linear-gradient"
+	BackgroundKind   string // "none" | "url" | "linear-gradient" | "conic-gradient"
 	BackgroundGrad   *css.LinearGradient
+	BgConic          *css.ConicGradient
+	BgClipRect       *Rect // background-clip 区域（nil 表示不额外裁剪）
 	BackgroundSize   css.BackgroundSize
 	BackgroundPos    css.BackgroundPosition
 	BackgroundRepeat css.BackgroundRepeat
@@ -108,6 +110,24 @@ func Build(root *layout.Box, viewport ...Rect) []Command {
 	vp := Rect{X: 0, Y: 0, W: root.Rect.W, H: root.Rect.H}
 	if len(viewport) > 0 {
 		vp = viewport[0]
+	}
+	// CSS 2.1 §14.2：html 背景透明时，body 背景传播到画布（覆盖整个视口）。
+	if root.Node != nil && root.Node.Tag == "html" &&
+		root.Style.BackgroundColor.A == 0 && root.Style.BackgroundImage.Kind == "none" {
+		for _, child := range root.Children {
+			if child.Node != nil && child.Node.Tag == "body" && child.Style.BackgroundColor.A > 0 {
+				cmds = append(cmds, Command{
+					Kind:       CmdRect,
+					Rect:       Rect{X: 0, Y: 0, W: vp.W, H: vp.H},
+					Color:      child.Style.BackgroundColor,
+					Opacity:    1,
+					ZIndex:     -1 << 29,
+					PaintOrder: -1,
+					SubOrder:   -1,
+				})
+				break
+			}
+		}
 	}
 	visit(root, &cmds, visitCtx{
 		opacity:  1,
@@ -219,22 +239,52 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			SubOrder:   bgSub,
 		})
 	}
-	// 背景图 / 渐变（覆盖纯色背景，位于边框之下）
-	if b.Style.BackgroundImage.Kind != "none" && opacity > 0 && !b.CollapseMode {
-		*cmds = append(*cmds, Command{
-			Kind:             CmdBackground,
-			Rect:             bgRect,
-			Image:            b.Background,
-			BackgroundKind:   b.Style.BackgroundImage.Kind,
-			BackgroundGrad:   b.Style.BackgroundImage.Gradient,
-			BackgroundSize:   b.Style.BackgroundSize,
-			BackgroundPos:    b.Style.BackgroundPos,
-			BackgroundRepeat: b.Style.BackgroundRepeat,
-			Opacity:          opacity,
-			ZIndex:           z,
-			PaintOrder:       order,
-			SubOrder:         bgSub,
-		})
+	// 背景图 / 渐变（覆盖纯色背景，位于边框之下；多背景按 CSS 规范首层在上）
+	if opacity > 0 && !b.CollapseMode {
+		layers := b.Style.BackgroundLayers
+		if len(layers) == 0 && b.Style.BackgroundImage.Kind != "none" {
+			layers = []css.BackgroundLayer{{
+				Image: b.Style.BackgroundImage, Size: b.Style.BackgroundSize,
+				Pos: b.Style.BackgroundPos, Repeat: b.Style.BackgroundRepeat,
+				Clip: b.Style.BackgroundClip, Origin: b.Style.BackgroundOrigin,
+			}}
+		}
+		multi := len(layers) > 1
+		for i := len(layers) - 1; i >= 0; i-- {
+			layer := layers[i]
+			if layer.Image.Kind == "none" {
+				continue
+			}
+			img := b.Background
+			if multi && len(b.BackgroundImages) > i {
+				img = b.BackgroundImages[i]
+			}
+			rect := bgRect
+			var clipRect *Rect
+			if multi || layer.Clip != "border-box" || layer.Origin == "border-box" || layer.Origin == "content-box" || layer.Image.Kind == "conic-gradient" {
+				rect = backgroundBoxRect(bgRect, b.BorderWidth, b.Padding, layer.Origin)
+				if layer.Clip != "border-box" {
+					cr := backgroundBoxRect(bgRect, b.BorderWidth, b.Padding, layer.Clip)
+					clipRect = &cr
+				}
+			}
+			*cmds = append(*cmds, Command{
+				Kind:             CmdBackground,
+				Rect:             rect,
+				Image:            img,
+				BackgroundKind:   layer.Image.Kind,
+				BackgroundGrad:   layer.Image.Gradient,
+				BgConic:          layer.Image.Conic,
+				BgClipRect:       clipRect,
+				BackgroundSize:   layer.Size,
+				BackgroundPos:    layer.Pos,
+				BackgroundRepeat: layer.Repeat,
+				Opacity:          opacity,
+				ZIndex:           z,
+				PaintOrder:       order,
+				SubOrder:         bgSub,
+			})
+		}
 	}
 	// 折叠边框（CSS 2.1 §17.6.2）：按冲突消解后的样式逐边绘制矩形条
 	if b.CollapseMode && opacity > 0 {
@@ -534,6 +584,36 @@ func appendDecoration(cmds *[]Command, b *layout.Box, col css.Color, opacity flo
 		PaintOrder: order,
 		SubOrder:   sub,
 	})
+}
+
+// backgroundBoxRect 返回 border-box / padding-box / content-box 对应的矩形。
+func backgroundBoxRect(base Rect, borderW float64, pad css.Rect, box string) Rect {
+	switch box {
+	case "padding-box":
+		w := base.W - 2*borderW - pad.Left - pad.Right
+		h := base.H - 2*borderW - pad.Top - pad.Bottom
+		if w < 0 {
+			w = 0
+		}
+		if h < 0 {
+			h = 0
+		}
+		return Rect{X: base.X + borderW, Y: base.Y + borderW, W: w, H: h}
+	case "content-box":
+		x := base.X + borderW + pad.Left
+		y := base.Y + borderW + pad.Top
+		w := base.W - 2*borderW - pad.Left - pad.Right
+		h := base.H - 2*borderW - pad.Top - pad.Bottom
+		if w < 0 {
+			w = 0
+		}
+		if h < 0 {
+			h = 0
+		}
+		return Rect{X: x, Y: y, W: w, H: h}
+	default:
+		return base
+	}
 }
 
 // nearestStackParent 返回 b 所属负层级上下文的建立者（最近的 StackZ 不同的祖先）。

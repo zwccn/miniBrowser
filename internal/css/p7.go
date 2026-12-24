@@ -50,14 +50,9 @@ func applyP7Property(s *ComputedStyle, prop, raw string, ctx ResolveCtx) {
 		s.Shadows = ParseShadows(v)
 	case "text-shadow":
 		s.TextShadows = ParseShadows(v)
-	case "background-image":
-		s.BackgroundImage = ParseBackgroundImage(v)
-	case "background-size":
-		s.BackgroundSize = ParseBackgroundSize(v)
-	case "background-position":
-		s.BackgroundPos = ParseBackgroundPosition(v)
-	case "background-repeat":
-		s.BackgroundRepeat = ParseBackgroundRepeat(v)
+	case "background-image", "background-size", "background-position", "background-repeat",
+		"background-clip", "background-origin":
+		applyBackgroundProperty(s, prop, v)
 	case "outline":
 		fields := strings.Fields(v)
 		for _, f := range fields {

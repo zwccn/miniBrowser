@@ -65,8 +65,9 @@ type Box struct {
 	MarkerText   string // 列表项标记
 	MarkerX      float64
 	MarkerY      float64
-	Image        image.Image // <img> 替换元素图片
-	Background   image.Image // CSS background-image: url(...)
+	Image            image.Image   // <img> 替换元素图片
+	Background       image.Image   // CSS background-image: url(...)
+	BackgroundImages []image.Image // 多背景各图层图片（按 BackgroundLayers 索引）
 	ImageAlt     string      // 图片加载失败时的替代文本
 	Control      ControlKind // 表单控件类型
 	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
@@ -342,9 +343,21 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 	defer s.applyOverflowClip(b)
 	defer s.applyRelativeOffset(b)
 	defer s.finalizeBoxHeight(b, ctx)
-	if b.Style.BackgroundImage.Kind == "url" && s.Engine != nil && s.Engine.Images != nil {
-		if img, _, _, ok := s.Engine.Images.LoadImage(b.Style.BackgroundImage.URL); ok {
-			b.Background = img
+	if s.Engine != nil && s.Engine.Images != nil {
+		if b.Style.BackgroundImage.Kind == "url" {
+			if img, _, _, ok := s.Engine.Images.LoadImage(b.Style.BackgroundImage.URL); ok {
+				b.Background = img
+			}
+		}
+		if len(b.Style.BackgroundLayers) > 1 {
+			b.BackgroundImages = make([]image.Image, len(b.Style.BackgroundLayers))
+			for i, layer := range b.Style.BackgroundLayers {
+				if layer.Image.Kind == "url" {
+					if img, _, _, ok := s.Engine.Images.LoadImage(layer.Image.URL); ok {
+						b.BackgroundImages[i] = img
+					}
+				}
+			}
 		}
 	}
 	fc := &flowCtx{
@@ -535,13 +548,19 @@ func (s *layoutSession) layoutInlineChildren(b *Box, fc *flowCtx) {
 
 // imageSize 计算 <img> 的显示宽高，支持 HTML 属性、CSS 宽高、等比缩放与可用宽度限制。
 func (e *Engine) imageSize(b *Box, availW float64, ctx css.ResolveCtx) (w, h float64, img image.Image, ok bool) {
+	return e.imageSizeWithDefer(b, availW, ctx, false)
+}
+
+func (e *Engine) imageSizeWithDefer(b *Box, availW float64, ctx css.ResolveCtx, deferLoad bool) (w, h float64, img image.Image, ok bool) {
 	if e.Images == nil || b.Node == nil {
 		return 0, 0, nil, false
 	}
 	var iw, ih float64
-	img, iw, ih, ok = e.Images.LoadImage(b.Node.AttrValue("src"))
-	if ok {
-		w, h = iw, ih
+	if !deferLoad {
+		img, iw, ih, ok = e.Images.LoadImage(selectImageSrc(b.Node, ctx))
+		if ok {
+			w, h = iw, ih
+		}
 	}
 	attrW := b.Node.AttrValue("width")
 	attrH := b.Node.AttrValue("height")
@@ -574,7 +593,8 @@ func (e *Engine) imageSize(b *Box, availW float64, ctx css.ResolveCtx) (w, h flo
 }
 
 func (e *Engine) applyImage(b *Box, x, y, availW float64, ctx css.ResolveCtx) {
-	w, h, img, ok := e.imageSize(b, availW, ctx)
+	deferLoad := strings.EqualFold(b.Node.AttrValue("loading"), "lazy") && y > ctx.ViewportH*1.5
+	w, h, img, ok := e.imageSizeWithDefer(b, availW, ctx, deferLoad)
 	b.Image = img
 	if !ok {
 		b.ImageAlt = b.Node.AttrValue("alt")

@@ -108,26 +108,64 @@ func drawBackground(cc *gg.Context, cmd paint.Command) {
 	if cmd.Rect.W <= 0 || cmd.Rect.H <= 0 {
 		return
 	}
+	// 背景图/渐变始终裁剪到背景定位区，避免平铺时溢出到相邻元素。
+	cc.Push()
+	cc.ClipRect(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
+	if cmd.BgClipRect != nil {
+		cc.ClipRect(cmd.BgClipRect.X, cmd.BgClipRect.Y, cmd.BgClipRect.W, cmd.BgClipRect.H)
+	}
+	defer cc.Pop()
 	switch cmd.BackgroundKind {
+	case "conic-gradient":
+		if cmd.BgConic == nil {
+			return
+		}
+		w, h := gradientTileSize(cmd)
+		tile := cmd
+		tile.Image = renderConicGradient(cmd.BgConic, w, h)
+		drawBackgroundImage(cc, tile)
 	case "linear-gradient":
 		if cmd.BackgroundGrad == nil {
 			return
 		}
-		img := renderGradient(cmd.BackgroundGrad, cmd.Rect.W, cmd.Rect.H)
+		w, h := gradientTileSize(cmd)
+		img := renderGradient(cmd.BackgroundGrad, w, h)
 		if img == nil {
 			return
 		}
-		cc.DrawImageEx(gg.ImageBufFromImage(img), gg.DrawImageOptions{
-			X: cmd.Rect.X, Y: cmd.Rect.Y,
-			DstWidth: cmd.Rect.W, DstHeight: cmd.Rect.H,
-			Opacity: cmd.Opacity,
-		})
+		tile := cmd
+		tile.Image = img
+		drawBackgroundImage(cc, tile)
 	case "url":
 		if cmd.Image == nil {
 			return
 		}
 		drawBackgroundImage(cc, cmd)
 	}
+}
+
+// gradientTileSize 按 background-size 决定渐变位图的尺寸（默认铺满背景区）。
+func gradientTileSize(cmd paint.Command) (float64, float64) {
+	w, h := cmd.Rect.W, cmd.Rect.H
+	if cmd.BackgroundSize.Kind == "explicit" {
+		ctx := css.ResolveCtx{FontSize: 16, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
+			ContainingW: cmd.Rect.W, ContainingH: cmd.Rect.H}
+		if !cmd.BackgroundSize.W.IsAuto() {
+			w = cmd.BackgroundSize.W.Resolve(ctx)
+		}
+		if !cmd.BackgroundSize.H.IsAuto() {
+			h = cmd.BackgroundSize.H.Resolve(ctx)
+		} else {
+			h = cmd.Rect.H
+		}
+	}
+	if w < 1 || w > 2048 {
+		w = cmd.Rect.W
+	}
+	if h < 1 || h > 2048 {
+		h = cmd.Rect.H
+	}
+	return w, h
 }
 
 func drawBackgroundImage(cc *gg.Context, cmd paint.Command) {
@@ -213,6 +251,37 @@ func renderGradient(g *css.LinearGradient, w, h float64) image.Image {
 				G: uint8(clampAlpha(col.G) * 255),
 				B: uint8(clampAlpha(col.B) * 255),
 				A: uint8(clampAlpha(col.A) * 255),
+			})
+		}
+	}
+	return img
+}
+
+// renderConicGradient 按 CSS Images Level 4 的角向色标逐像素光栅化 conic-gradient。
+func renderConicGradient(g *css.ConicGradient, w, h float64) image.Image {
+	iw, ih := int(math.Ceil(w)), int(math.Ceil(h))
+	if iw < 1 || ih < 1 {
+		iw, ih = 1, 1
+	}
+	img := image.NewRGBA(image.Rect(0, 0, iw, ih))
+	cx, cy := w/2, h/2
+	from := g.FromAngle / 360
+	for y := 0; y < ih; y++ {
+		for x := 0; x < iw; x++ {
+			dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
+			// CSS 角度：0deg 指向上，顺时针增加
+			deg := math.Atan2(dx, -dy) * 180 / math.Pi
+			if deg < 0 {
+				deg += 360
+			}
+			t := deg/360 - from
+			t -= math.Floor(t)
+			c := sampleGradientStops(g.Stops, t)
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(clamp01(c.R) * 255 + 0.5),
+				G: uint8(clamp01(c.G) * 255 + 0.5),
+				B: uint8(clamp01(c.B) * 255 + 0.5),
+				A: uint8(clamp01(c.A) * 255 + 0.5),
 			})
 		}
 	}
