@@ -304,3 +304,72 @@ func (s *layoutSession) layoutSticky() {
 		shiftBox(b, dx, dy)
 	}
 }
+
+// ScrollbarWidth 是 overlay 滚动条的视觉宽度（不占用布局宽度，避免影响既有排版）。
+const ScrollbarWidth = 10.0
+
+// finalizeScroll 在定位与 sticky 调整完成后统一计算各滚动容器的内容尺寸与滚动条状态。
+func (s *layoutSession) finalizeScroll(root *Box, vw, vh float64) {
+	if root == nil {
+		return
+	}
+	// 文档根：内容超出视口时建立视口裁剪区，使文档可滚动。
+	if root.Style.Overflow != "hidden" {
+		cw, ch := contentExtent(root, Rect{X: 0, Y: 0, W: vw, H: vh})
+		if cw > vw || ch > vh {
+			root.Clip = &Rect{X: 0, Y: 0, W: vw, H: vh}
+		}
+	}
+	s.walkScroll(root, true)
+}
+
+func (s *layoutSession) walkScroll(b *Box, isRoot bool) {
+	if b == nil {
+		return
+	}
+	if b.Clip != nil {
+		cw, ch := contentExtent(b, *b.Clip)
+		b.Scrollable = true
+		b.ClientW, b.ClientH = b.Clip.W, b.Clip.H
+		b.ContentW, b.ContentH = cw, ch
+		showBar := isRoot || b.Style.Overflow == "auto" || b.Style.Overflow == "scroll"
+		b.HasVScroll = showBar && ch > b.ClientH+0.5
+		b.HasHScroll = showBar && cw > b.ClientW+0.5
+	}
+	for _, c := range b.Children {
+		s.walkScroll(c, false)
+	}
+}
+
+// contentExtent 计算容器内所有后代（相对 clip 原点）占据的内容宽高，
+// 至少为 clip 自身尺寸；fixed 后代与嵌套滚动容器的内部内容不计入外层滚动范围。
+func contentExtent(b *Box, clip Rect) (float64, float64) {
+	w, h := clip.W, clip.H
+	var walk func(*Box)
+	walk = func(x *Box) {
+		if x == nil || x.Style.Position == "fixed" || x.Style.Visibility == "hidden" {
+			return
+		}
+		r := x.Rect
+		r.X -= x.Padding.Left + x.BorderWidth
+		r.Y -= x.Padding.Top + x.BorderWidth
+		r.W += x.Padding.Left + x.Padding.Right + 2*x.BorderWidth
+		r.H += x.Padding.Top + x.Padding.Bottom + 2*x.BorderWidth
+		if right := r.X + r.W - clip.X; right > w {
+			w = right
+		}
+		if bottom := r.Y + r.H - clip.Y; bottom > h {
+			h = bottom
+		}
+		if x != b && x.Clip != nil {
+			return // 内层滚动容器的内容由内层自己滚动
+		}
+		for _, c := range x.Children {
+			walk(c)
+		}
+	}
+	for _, c := range b.Children {
+		walk(c)
+	}
+	return w, h
+}

@@ -38,6 +38,16 @@ type MoeEngine struct {
 	clock          func() time.Time
 	canvasContexts map[*dom.Node]*engine.Object
 	ImageResolver  func(src string) image.Image // 供 Canvas 2D drawImage 加载 <img> 位图
+
+	windowObj      *engine.Object
+	winListeners   []winListener
+	locationURL    string
+	viewport       func() (float64, float64)
+	navigate       func(href string)
+	historyControl func(op, url string, arg int) int
+	frameScheduler func(func())
+	nextRAF        int
+	rafTimers      map[int]int
 }
 
 // NewMoeEngine 创建引擎并注入 document / window / console 全局对象。
@@ -48,6 +58,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 		nodeToObj:     make(map[*dom.Node]*engine.Object),
 		objToNode:     make(map[*engine.Object]*dom.Node),
 		registrations: make(map[listenerKey][]jsListener),
+		rafTimers:     make(map[int]int),
 	}
 	docObj := e.buildDocument()
 	_ = e.rt.SetGlobal("document", docObj)
@@ -56,8 +67,27 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.defineValue(winObj, "document", engine.ObjectValue(docObj))
 	e.defineValue(winObj, "console", engine.ObjectValue(e.buildConsole()))
 	_ = e.rt.SetGlobal("window", engine.ObjectValue(winObj))
+	e.windowObj = winObj
 	e.installWindowTimers(winObj)
+	e.installWindowAPI(winObj)
 	return e
+}
+
+// SetViewport 设置视口尺寸查询回调（供 window.innerWidth/innerHeight）。
+func (e *MoeEngine) SetViewport(fn func() (float64, float64)) { e.viewport = fn }
+
+// SetNavigator 设置页面导航与历史控制回调。
+func (e *MoeEngine) SetNavigator(nav func(href string), history func(op, url string, arg int) int) {
+	e.navigate = nav
+	e.historyControl = history
+}
+
+// SetFrameScheduler 设置 requestAnimationFrame 调度回调。
+func (e *MoeEngine) SetFrameScheduler(fn func(func())) { e.frameScheduler = fn }
+
+// SetLocation 更新当前页面的基准 URL（供 location 对象解析）。
+func (e *MoeEngine) SetLocation(ref string) {
+	e.locationURL = ref
 }
 
 // SetOnScriptError 设置异常回调。
@@ -186,6 +216,7 @@ func (e *MoeEngine) buildDocument() *engine.Object {
 		{"body", e.doc.Body},
 		{"head", e.doc.Head},
 		{"documentElement", func() *dom.Node { return e.doc.Root }},
+		{"scrollingElement", func() *dom.Node { return e.doc.Root }},
 	} {
 		f := field
 		e.defineAccessor(obj, f.name,
@@ -397,12 +428,16 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 		},
 		func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			if len(args) > 0 && args[0].IsNumber() {
-				v := args[0].AsNumber()
-				if v < 0 {
-					v = 0
+				if e.dispatcher != nil {
+					e.dispatcher.SetScroll(n, n.ScrollX, args[0].AsNumber())
+				} else {
+					v := args[0].AsNumber()
+					if v < 0 {
+						v = 0
+					}
+					n.ScrollY = v
+					e.doc.MarkDirty()
 				}
-				n.ScrollY = v
-				e.doc.MarkDirty()
 			}
 			return moejs.Undefined(), nil
 		})
@@ -412,17 +447,22 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 		},
 		func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			if len(args) > 0 && args[0].IsNumber() {
-				v := args[0].AsNumber()
-				if v < 0 {
-					v = 0
+				if e.dispatcher != nil {
+					e.dispatcher.SetScroll(n, args[0].AsNumber(), n.ScrollY)
+				} else {
+					v := args[0].AsNumber()
+					if v < 0 {
+						v = 0
+					}
+					n.ScrollX = v
+					e.doc.MarkDirty()
 				}
-				n.ScrollX = v
-				e.doc.MarkDirty()
 			}
 			return moejs.Undefined(), nil
 		})
 	e.buildFormAPI(n, obj)
 	e.buildModernAPI(n, obj)
+	e.installScrollAPI(n, obj)
 	return obj
 }
 

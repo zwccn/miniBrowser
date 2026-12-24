@@ -40,6 +40,13 @@ func InstallFormDefaults(d *Dispatcher) {
 }
 
 func (d *Dispatcher) handleClick(n *dom.Node) {
+	// <a href> 点击导航（锚点或页面跳转）
+	if a := closestTag(n, "a"); a != nil && d.OnLinkClick != nil {
+		if href := a.AttrValue("href"); href != "" {
+			d.OnLinkClick(href)
+			return
+		}
+	}
 	// <summary> 点击切换祖先 <details> 的 open 状态（WHATWG HTML §4.11.1）
 	if sum := closestTag(n, "summary"); sum != nil {
 		d.toggleDetails(sum)

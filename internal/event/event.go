@@ -23,6 +23,9 @@ type Event struct {
 	Key           string
 	Code          string
 	Char          rune
+	DeltaX        float64 // wheel 事件的水平增量
+	DeltaY        float64 // wheel 事件的垂直增量
+	DeltaMode     int     // 0=像素, 1=行, 2=页
 	CtrlKey       bool
 	ShiftKey      bool
 	AltKey        bool
@@ -58,15 +61,19 @@ type listenerEntry struct {
 
 // Dispatcher 持有布局树、交互状态与监听器表，负责事件分发。
 type Dispatcher struct {
-	Doc  *dom.Document
-	Root *layout.Box
+	Doc      *dom.Document
+	Root     *layout.Box
+	Viewport *layout.Rect // 视口矩形，供 fixed 元素裁剪与命中测试使用
 
 	Hover  *dom.Node
 	Active *dom.Node
 	Focus  *dom.Node
 
-	OnDefaultAction func(*Event) // 可选：表单控件默认行为钩子
+	OnDefaultAction func(*Event)      // 可选：表单控件默认行为钩子
+	OnLinkClick     func(href string) // 可选：<a href> 点击导航钩子
+	OnScroll        func(*dom.Node)   // 可选：滚动发生时通知 JS 派发 scroll 事件
 	defaultValues   map[*dom.Node]string
+	boxByNode       map[*dom.Node]*layout.Box
 
 	mu        sync.Mutex
 	listeners map[listenerKey][]listenerEntry
@@ -82,12 +89,66 @@ func NewDispatcher(doc *dom.Document) *Dispatcher {
 		Doc:           doc,
 		listeners:     make(map[listenerKey][]listenerEntry),
 		defaultValues: make(map[*dom.Node]string),
+		boxByNode:     make(map[*dom.Node]*layout.Box),
 	}
 }
 
-// SetBoxTree 更新当前帧的布局树，供命中测试使用。
+// SetBoxTree 更新当前帧的布局树，供命中测试与滚动范围查询使用。
 func (d *Dispatcher) SetBoxTree(b *layout.Box) {
 	d.Root = b
+	d.boxByNode = make(map[*dom.Node]*layout.Box)
+	var index func(*layout.Box)
+	index = func(x *layout.Box) {
+		if x == nil {
+			return
+		}
+		if x.Node != nil && x.Node.Type == dom.ElementNode {
+			if _, ok := d.boxByNode[x.Node]; !ok {
+				d.boxByNode[x.Node] = x
+			}
+		}
+		for _, c := range x.Children {
+			index(c)
+		}
+	}
+	index(b)
+}
+
+// Metrics 是节点的布局盒度量（布局坐标，未减滚动偏移），供 JS 几何 API 使用。
+type Metrics struct {
+	Border             layout.Rect // border box 绝对坐标与尺寸
+	Clip               layout.Rect // padding box（可视区）
+	ScrollX, ScrollY   float64
+	ContentW, ContentH float64
+	ClientW, ClientH   float64
+	Scrollable         bool
+	Fixed              bool
+}
+
+// Metrics 返回节点对应的盒度量；节点不参与布局时返回 false。
+func (d *Dispatcher) Metrics(n *dom.Node) (Metrics, bool) {
+	b := d.boxByNode[n]
+	if b == nil {
+		return Metrics{}, false
+	}
+	m := Metrics{
+		Border: layout.Rect{
+			X: b.Rect.X - b.Padding.Left - b.BorderWidth,
+			Y: b.Rect.Y - b.Padding.Top - b.BorderWidth,
+			W: b.Rect.W + b.Padding.Left + b.Padding.Right + 2*b.BorderWidth,
+			H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + 2*b.BorderWidth,
+		},
+		ScrollX: b.ScrollX, ScrollY: b.ScrollY,
+		ContentW: b.ContentW, ContentH: b.ContentH,
+		ClientW: b.ClientW, ClientH: b.ClientH,
+		Scrollable: b.Scrollable,
+		Fixed:      b.Style.Position == "fixed",
+	}
+	if b.Clip != nil {
+		m.Clip = *b.Clip
+		m.ClientW, m.ClientH = b.Clip.W, b.Clip.H
+	}
+	return m, true
 }
 
 // AddListener 注册监听器，返回可用于移除的 ID。
@@ -126,7 +187,7 @@ func (d *Dispatcher) RemoveListener(n *dom.Node, typ string, id uint64) {
 
 // HitTest 返回包含坐标 (x, y) 的最深可见元素节点。
 func (d *Dispatcher) HitTest(x, y float64) *dom.Node {
-	return hitTestBox(d.Root, x, y, nil)
+	return hitTestBox(d.Root, x, y, nil, 0, 0, d.Viewport)
 }
 
 func intersectRect(a, b *layout.Rect) *layout.Rect {
@@ -151,7 +212,7 @@ func intersectRect(a, b *layout.Rect) *layout.Rect {
 	return &layout.Rect{X: x, Y: y, W: r - x, H: bottom - y}
 }
 
-func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect) *dom.Node {
+func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY float64, viewport *layout.Rect) *dom.Node {
 	if b == nil {
 		return nil
 	}
@@ -170,17 +231,32 @@ func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect) *dom.Node {
 	if x < r.X || x > r.X+r.W || y < r.Y || y > r.Y+r.H {
 		return nil
 	}
-	childClip := intersectRect(clip, b.Clip)
-	if childClip != nil && (x < childClip.X || x > childClip.X+childClip.W ||
-		y < childClip.Y || y > childClip.Y+childClip.H) {
+	if clip != nil && (x < clip.X || x > clip.X+clip.W || y < clip.Y || y > clip.Y+clip.H) {
 		return nil
 	}
-	cx, cy := x+b.ScrollX, y+b.ScrollY
+	deltaX, deltaY := b.ScrollX, b.ScrollY
+	nextClip := clip
+	nextScrollX, nextScrollY := scrollX+b.ScrollX, scrollY+b.ScrollY
+	if b.Style.Position == "fixed" {
+		deltaX, deltaY = -scrollX, -scrollY
+		nextScrollX, nextScrollY = 0, 0
+		if viewport != nil {
+			nextClip = &layout.Rect{X: viewport.X + scrollX, Y: viewport.Y + scrollY, W: viewport.W, H: viewport.H}
+		}
+	}
+	if b.Clip != nil {
+		nextClip = intersectRect(nextClip, b.Clip)
+	}
+	if nextClip != nil && (x < nextClip.X || x > nextClip.X+nextClip.W ||
+		y < nextClip.Y || y > nextClip.Y+nextClip.H) {
+		return nil
+	}
+	cx, cy := x+deltaX, y+deltaY
 	var moved *layout.Rect
-	if childClip != nil {
-		mc := *childClip
-		mc.X += b.ScrollX
-		mc.Y += b.ScrollY
+	if nextClip != nil {
+		mc := *nextClip
+		mc.X += deltaX
+		mc.Y += deltaY
 		moved = &mc
 	}
 	// 与绘制顺序一致：z-index 高者优先，同层级后绘制者（文档序大）优先。
@@ -192,7 +268,7 @@ func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect) *dom.Node {
 		return children[i].PaintOrder > children[j].PaintOrder
 	})
 	for _, c := range children {
-		if n := hitTestBox(c, cx, cy, moved); n != nil {
+		if n := hitTestBox(c, cx, cy, moved, nextScrollX, nextScrollY, viewport); n != nil {
 			return n
 		}
 	}
@@ -360,13 +436,14 @@ func (d *Dispatcher) HandlePointerUp(x, y float64, button int, mods Modifiers) b
 }
 
 // HandleKeyDown 处理按键按下（目标为当前焦点节点，无焦点时为 body）。
-func (d *Dispatcher) HandleKeyDown(key, code string, mods Modifiers) {
+// 返回 keydown 是否被 preventDefault。
+func (d *Dispatcher) HandleKeyDown(key, code string, mods Modifiers) bool {
 	target := d.Focus
 	if target == nil && d.Doc != nil {
 		target = d.Doc.Body()
 	}
 	if target == nil {
-		return
+		return false
 	}
 	down := &Event{
 		Type: "keydown", Target: target, Key: key, Code: code, Cancelable: true,
@@ -377,6 +454,7 @@ func (d *Dispatcher) HandleKeyDown(key, code string, mods Modifiers) {
 		d.OnDefaultAction(&Event{Type: "default-edit", Target: target, Key: key})
 		d.Dispatch(&Event{Type: "input", Target: target, Key: key})
 	}
+	return down.DefaultPrevented()
 }
 
 // HandleKeyUp 处理按键抬起。
@@ -426,4 +504,183 @@ func focusable(n *dom.Node) bool {
 		return true
 	}
 	return n.AttrValue("tabindex") != ""
+}
+
+// ScrollRange 返回节点可滚动的最大水平/垂直偏移。
+func (d *Dispatcher) ScrollRange(n *dom.Node) (maxX, maxY float64) {
+	b := d.boxByNode[n]
+	if b == nil || !b.Scrollable {
+		return 0, 0
+	}
+	return math.Max(0, b.ContentW-b.ClientW), math.Max(0, b.ContentH-b.ClientH)
+}
+
+// NearestScrollable 返回从 n 向上最近的可滚动祖先（含文档根）。
+func (d *Dispatcher) NearestScrollable(n *dom.Node) *dom.Node {
+	for cur := n; cur != nil; cur = cur.Parent {
+		if b := d.boxByNode[cur]; b != nil && b.Scrollable {
+			return cur
+		}
+	}
+	if d.Doc != nil && d.Doc.Root != nil {
+		if b := d.boxByNode[d.Doc.Root]; b != nil && b.Scrollable {
+			return d.Doc.Root
+		}
+	}
+	return nil
+}
+
+// SetScroll 将节点滚动偏移钳制到内容范围内，发生变化时标脏并通知 OnScroll。
+func (d *Dispatcher) SetScroll(n *dom.Node, x, y float64) bool {
+	if n == nil || d.Doc == nil {
+		return false
+	}
+	maxX, maxY := d.ScrollRange(n)
+	if x < 0 {
+		x = 0
+	}
+	if x > maxX {
+		x = maxX
+	}
+	if y < 0 {
+		y = 0
+	}
+	if y > maxY {
+		y = maxY
+	}
+	if x == n.ScrollX && y == n.ScrollY {
+		return false
+	}
+	n.ScrollX, n.ScrollY = x, y
+	d.Doc.MarkDirty()
+	if d.OnScroll != nil {
+		d.OnScroll(n)
+	}
+	return true
+}
+
+// ScrollByNode 在节点上叠加滚动增量，返回是否实际滚动。
+func (d *Dispatcher) ScrollByNode(n *dom.Node, dx, dy float64) bool {
+	if n == nil {
+		return false
+	}
+	return d.SetScroll(n, n.ScrollX+dx, n.ScrollY+dy)
+}
+
+// ScrollIntoView 逐级调整祖先滚动容器的偏移，使节点进入可视区域。
+func (d *Dispatcher) ScrollIntoView(n *dom.Node) bool {
+	b := d.boxByNode[n]
+	if b == nil || d.Doc == nil {
+		return false
+	}
+	changed := false
+	for s := n.Parent; s != nil; s = s.Parent {
+		sb := d.boxByNode[s]
+		if sb == nil || !sb.Scrollable {
+			continue
+		}
+		view := *sb.Clip
+		view.X += sb.ScrollX
+		view.Y += sb.ScrollY
+		var dx, dy float64
+		if b.Rect.X < view.X {
+			dx = b.Rect.X - view.X
+		} else if b.Rect.X+b.Rect.W > view.X+view.W {
+			dx = b.Rect.X + b.Rect.W - (view.X + view.W)
+		}
+		if b.Rect.Y < view.Y {
+			dy = b.Rect.Y - view.Y
+		} else if b.Rect.Y+b.Rect.H > view.Y+view.H {
+			dy = b.Rect.Y + b.Rect.H - (view.Y + view.H)
+		}
+		if dx != 0 || dy != 0 {
+			if d.ScrollByNode(s, dx, dy) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// HandleWheel 处理滚轮/触控板滚动：先派发可取消的 wheel 事件，再执行默认滚动。
+func (d *Dispatcher) HandleWheel(x, y, deltaX, deltaY float64, mode int, mods Modifiers) bool {
+	target := d.HitTest(x, y)
+	if target == nil && d.Doc != nil {
+		target = d.Doc.Root
+	}
+	if target == nil {
+		return false
+	}
+	ev := &Event{
+		Type: "wheel", Target: target, ClientX: x, ClientY: y,
+		DeltaX: deltaX, DeltaY: deltaY, DeltaMode: mode, Cancelable: true,
+		CtrlKey: mods.Ctrl, ShiftKey: mods.Shift, AltKey: mods.Alt, MetaKey: mods.Meta,
+	}
+	d.Dispatch(ev)
+	if ev.DefaultPrevented() {
+		return false
+	}
+	scroller := d.NearestScrollable(target)
+	if scroller == nil {
+		return false
+	}
+	sb := d.boxByNode[scroller]
+	px, py := deltaX, deltaY
+	switch mode {
+	case 1: // DOM_DELTA_LINE
+		px, py = deltaX*40, deltaY*40
+	case 2: // DOM_DELTA_PAGE
+		page := 600.0
+		if sb != nil && sb.ClientH > 0 {
+			page = sb.ClientH * 0.9
+		}
+		px, py = deltaX*page, deltaY*page
+	}
+	return d.ScrollByNode(scroller, px, py)
+}
+
+// HandleScrollKey 处理方向键/翻页键/Home/End/Space 的默认文档滚动。
+func (d *Dispatcher) HandleScrollKey(key string) bool {
+	switch key {
+	case "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight",
+		"PageDown", "PageUp", "Home", "End", " ":
+	default:
+		return false
+	}
+	// 焦点在可编辑控件中时不抢占按键。
+	if d.Focus != nil && d.Focus.Type == dom.ElementNode {
+		switch d.Focus.Tag {
+		case "input", "textarea", "select":
+			return false
+		}
+	}
+	scroller := d.NearestScrollable(d.Focus)
+	if scroller == nil {
+		return false
+	}
+	sb := d.boxByNode[scroller]
+	line, page := 40.0, 540.0
+	if sb != nil && sb.ClientH > 0 {
+		page = sb.ClientH * 0.9
+	}
+	_, maxY := d.ScrollRange(scroller)
+	switch key {
+	case "ArrowDown":
+		return d.ScrollByNode(scroller, 0, line)
+	case "ArrowUp":
+		return d.ScrollByNode(scroller, 0, -line)
+	case "ArrowLeft":
+		return d.ScrollByNode(scroller, -line, 0)
+	case "ArrowRight":
+		return d.ScrollByNode(scroller, line, 0)
+	case "PageDown", " ":
+		return d.ScrollByNode(scroller, 0, page)
+	case "PageUp":
+		return d.ScrollByNode(scroller, 0, -page)
+	case "Home":
+		return d.SetScroll(scroller, scroller.ScrollX, 0)
+	case "End":
+		return d.SetScroll(scroller, scroller.ScrollX, maxY)
+	}
+	return false
 }

@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P6 - Scroll &amp; Navigation</title>
+<style>
+  body { margin: 0; font-family: sans-serif; color: #1f2937; background: #f8fafc; }
+  #bar { position: fixed; top: 0; left: 0; width: 620px; height: 40px;
+         background: #1e3a5f; color: #fff; padding: 0 12px; }
+  #bar a { color: #93c5fd; text-decoration: none; }
+  #main { padding: 56px 16px 24px 16px; }
+  h1 { color: #1e3a5f; font-size: 22px; }
+  #panel { width: 240px; height: 110px; overflow: auto; border: 1px solid #cbd5e1;
+           background: #fff; padding: 8px; }
+  .row { height: 42px; border-bottom: 1px solid #e2e8f0; }
+  #sec2 { margin-top: 24px; padding: 12px; background: #e0f2fe; height: 60px; }
+  #status { color: #0f766e; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="bar">P6 Scroll &amp; Navigation | <a href="#sec2">Jump to Section 2</a></div>
+<div id="main">
+  <h1>Document Scroll, Inner Scrollbar &amp; Anchors</h1>
+  <p id="status">loading metrics...</p>
+  <div id="panel">
+    <div class="row">Inner row 1 (scrollable)</div>
+    <div class="row">Inner row 2</div>
+    <div class="row">Inner row 3</div>
+    <div class="row">Inner row 4</div>
+    <div class="row">Inner row 5</div>
+    <div class="row">Inner row 6</div>
+  </div>
+  <div id="sec2"><b>Section 2</b> - anchor target</div>
+  <div style="height: 520px">Long content below...</div>
+</div>
+<script>
+  window.addEventListener('load', function () {
+    var panel = document.getElementById('panel');
+    panel.scrollTop = 40;
+    document.getElementById('status').textContent =
+      'viewport ' + window.innerWidth + 'x' + window.innerHeight +
+      ' / doc scrollHeight=' + document.scrollingElement.scrollHeight +
+      ' / panel scrollHeight=' + panel.scrollHeight;
+  });
+</script>
+</body>
+</html>

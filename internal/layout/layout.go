@@ -86,6 +86,10 @@ type Box struct {
 	// CSS 2.1 §11.1.1 Overflow 裁剪与滚动偏移
 	Clip             *Rect // padding box 裁剪区（nil 表示不裁剪）
 	ScrollX, ScrollY float64
+	Scrollable           bool    // 可滚动容器（overflow != visible 或溢出的文档根）
+	ContentW, ContentH   float64 // 内容尺寸（含 padding，相对 padding box 原点）
+	ClientW, ClientH     float64 // 可见的 padding box 尺寸
+	HasVScroll, HasHScroll bool  // 是否需要绘制纵向/横向滚动条
 }
 
 // BorderEdge 是折叠边框模型中单条已消解冲突的边框。
@@ -124,6 +128,7 @@ func (e *Engine) Layout(doc *dom.Document, styles map[*dom.Node]css.ComputedStyl
 	ctx := css.ResolveCtx{FontSize: 16, RootFontSize: 16, ViewportW: viewportW, ViewportH: viewportH, ContainingW: viewportW}
 	s.layoutBox(root, 0, 0, viewportW, viewportH, ctx)
 	s.layoutPositioned(root, ctx)
+	s.finalizeScroll(root, viewportW, viewportH)
 	return root
 }
 

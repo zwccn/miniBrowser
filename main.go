@@ -1,4 +1,4 @@
-// gobrowser 是一个纯 Go、零 CGO 的轻量级浏览器最小闭环示例（T0~T7）。
+// gobrowser 是一个纯 Go、零 CGO 的轻量级浏览器最小闭环示例（T0~T7 + P0~P6）。
 // 数据链路：HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanvas -> GPU。
 package main
 
@@ -7,8 +7,10 @@ import (
 	"image"
 	"image/png"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gogpu/gogpu"
@@ -47,24 +49,6 @@ const defaultHTML = `<!doctype html>
 </body>
 </html>`
 
-func loadSource(path, url string, loader base.Loader) string {
-	if url != "" {
-		data, err := loader.Fetch(url)
-		if err != nil {
-			log.Fatalf("加载 URL 失败: %v", err)
-		}
-		return string(data)
-	}
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			log.Fatalf("读取 HTML 失败: %v", err)
-		}
-		return string(data)
-	}
-	return defaultHTML
-}
-
 // resolveBaseRef 返回考虑 <base href> 后的资源基准路径。
 func resolveBaseRef(doc *dom.Document, pageRef string) string {
 	ref := pageRef
@@ -78,6 +62,38 @@ func resolveBaseRef(doc *dom.Document, pageRef string) string {
 	return ref
 }
 
+// loaderFor 根据页面引用选择 HTTP 或本地文件加载器。
+func loaderFor(ref string) (base.Loader, base.ImageLoader) {
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		h := base.NewHTTPLoader()
+		h.Base = ref
+		return h, h
+	}
+	dir := ""
+	if strings.HasPrefix(ref, "file://") {
+		if u, err := url.Parse(ref); err == nil {
+			ref = u.Path
+		}
+	}
+	if ref != "" {
+		dir = filepath.Dir(ref)
+	}
+	f := base.NewFileLoader(dir)
+	return f, f
+}
+
+// pageState 保存单页的 DOM、事件、JS、资源与导航上下文。
+type pageState struct {
+	doc         *dom.Document
+	disp        *event.Dispatcher
+	engine      *js.MoeEngine
+	assets      *render.AssetBook
+	loader      base.Loader
+	imageLoader base.ImageLoader
+	pageRef     string
+	baseRef     string
+}
+
 func main() {
 	htmlPath := flag.String("html", "", "本地 HTML 文件路径")
 	htmlURL := flag.String("url", "", "从 HTTP(S) URL 加载 HTML")
@@ -89,26 +105,6 @@ func main() {
 	virtualTime := flag.Int("virtual-time", 0, "离屏模式下推进的虚拟时间（毫秒），用于执行 setTimeout/setInterval")
 	flag.Parse()
 	winW, winH := *winWFlag, *winHFlag
-
-	var loader base.Loader
-	var imageLoader base.ImageLoader
-	var pageRef string
-	if *htmlURL != "" {
-		httpLoader := base.NewHTTPLoader()
-		httpLoader.Base = *htmlURL
-		loader, imageLoader, pageRef = httpLoader, httpLoader, *htmlURL
-	} else if *htmlPath != "" {
-		abs, err := filepath.Abs(*htmlPath)
-		if err != nil {
-			log.Fatalf("获取 HTML 绝对路径失败: %v", err)
-		}
-		fl := base.NewFileLoader(filepath.Dir(abs))
-		loader, imageLoader, pageRef = fl, fl, abs
-	} else {
-		fl := base.NewFileLoader("")
-		loader, imageLoader, pageRef = fl, fl, ""
-	}
-	src := loadSource(*htmlPath, *htmlURL, loader)
 
 	// 字体、渲染表面、基础服务
 	fonts, err := render.NewFontBookWithCJK(*fontPath)
@@ -125,66 +121,183 @@ func main() {
 	var player base.MediaPlayer = base.NoopMediaPlayer{}
 	_ = player
 
-	// 解析 DOM 一次，后续由 JS 原地变更；OnDirty 标记需要在下一帧重排
-	doc, err := dom.Parse(src)
-	if err != nil {
-		log.Fatalf("解析 HTML 失败: %v", err)
-	}
-	baseRef := resolveBaseRef(doc, pageRef)
-	assets := render.NewAssetBook(imageLoader, baseRef)
-	dirty := true
-	doc.OnDirty = func() { dirty = true }
-	disp := event.NewDispatcher(doc)
-	event.InstallFormDefaults(disp)
-
-	// 按文档顺序执行内联与外链脚本（moejs 桥接 DOM），脚本变更会触发 doc.MarkDirty
-	engine := js.NewMoeEngine(doc)
-	engine.ImageResolver = func(src string) image.Image {
-		img, _, _, ok := assets.LoadImage(src)
-		if !ok {
-			return nil
+	// 初始页面引用与源码
+	var initialRef, initialSrc string
+	if *htmlURL != "" {
+		initialRef = *htmlURL
+	} else if *htmlPath != "" {
+		abs, err := filepath.Abs(*htmlPath)
+		if err != nil {
+			log.Fatalf("获取 HTML 绝对路径失败: %v", err)
 		}
-		return img
+		initialRef = abs
+	} else {
+		initialSrc = defaultHTML
 	}
-	engine.SetDispatcher(disp)
-	engine.SetOnScriptError(func(err error) { log.Printf("JS 异常: %v", err) })
-	for _, s := range js.CollectScripts(doc) {
-		code := s.Code
-		if s.Src != "" {
-			url := base.ResolveURL(baseRef, s.Src)
-			data, err := loader.Fetch(url)
-			if err != nil {
-				log.Printf("加载外链脚本失败 (%s): %v", url, err)
-				continue
+
+	var dirty = true
+	var cur *pageState
+	var pendingNav string
+	var pendingRAF []func()
+	var hist []string
+	var histIdx int
+
+	// history 栈：初始条目为当前页引用（本地默认页为空串）。
+	hist = []string{initialRef}
+	histIdx = 0
+
+	pushHistory := func(ref string) {
+		if histIdx >= 0 && histIdx < len(hist) && hist[histIdx] == ref {
+			return
+		}
+		hist = append(hist[:histIdx+1], ref)
+		histIdx = len(hist) - 1
+	}
+	goHistory := func(delta int) int {
+		idx := histIdx + delta
+		if idx < 0 || idx >= len(hist) {
+			return len(hist)
+		}
+		histIdx = idx
+		pendingNav = hist[idx]
+		return len(hist)
+	}
+	historyControl := func(op, ref string, arg int) int {
+		switch op {
+		case "length":
+			return len(hist)
+		case "back":
+			return goHistory(-1)
+		case "forward":
+			return goHistory(1)
+		case "go":
+			return goHistory(arg)
+		case "push":
+			pushHistory(ref)
+		case "replace":
+			if histIdx >= 0 && histIdx < len(hist) {
+				hist[histIdx] = ref
 			}
-			code = string(data)
 		}
-		if _, err := engine.ExecNamed(s.Name, code); err != nil {
-			log.Printf("执行脚本失败 (%s): %v", s.Name, err)
-		}
+		return len(hist)
 	}
 
-	log.Println("=== DOM Tree ===")
-	log.Println("\n" + doc.Dump())
-	log.Printf("document.title = %q", doc.Title())
+	// loadPage 构建单页完整上下文；ref 为空表示使用初始源码。
+	loadPage := func(ref string, src string) {
+		if ref == "" {
+			// 无来源参数时使用内置默认页。
+			src = defaultHTML
+		} else if src == "" {
+			ld, _ := loaderFor(ref)
+			data, err := ld.Fetch(ref)
+			if err != nil {
+				log.Printf("加载页面失败 (%s): %v", ref, err)
+				return
+			}
+			src = string(data)
+		}
+		ld, imgLd := loaderFor(ref)
+		doc, err := dom.Parse(src)
+		if err != nil {
+			log.Printf("解析 HTML 失败: %v", err)
+			return
+		}
+		baseRef := resolveBaseRef(doc, ref)
+		assets := render.NewAssetBook(imgLd, baseRef)
+		s := &pageState{
+			doc:         doc,
+			assets:      assets,
+			loader:      ld,
+			imageLoader: imgLd,
+			pageRef:     ref,
+			baseRef:     baseRef,
+		}
+		s.doc.OnDirty = func() { dirty = true }
+		s.disp = event.NewDispatcher(doc)
+		event.InstallFormDefaults(s.disp)
+		s.engine = js.NewMoeEngine(doc)
+		s.engine.ImageResolver = func(src string) image.Image {
+			img, _, _, ok := assets.LoadImage(src)
+			if !ok {
+				return nil
+			}
+			return img
+		}
+		s.engine.SetDispatcher(s.disp)
+		s.engine.SetOnScriptError(func(err error) { log.Printf("JS 异常: %v", err) })
+		s.engine.SetLocation(ref)
+		s.engine.SetViewport(func() (float64, float64) { return float64(winW), float64(winH) })
+		s.engine.SetNavigator(
+			func(href string) { pendingNav = base.ResolveURL(s.pageRef, href) },
+			historyControl,
+		)
+		s.engine.SetFrameScheduler(func(fn func()) { pendingRAF = append(pendingRAF, fn) })
 
-	// 当前 DOM -> 绘制指令
+		// 首次布局：使脚本（含 load/DOMContentLoaded 回调）能读取正确的滚动与几何信息。
+		vp := layout.Rect{X: 0, Y: 0, W: float64(winW), H: float64(winH)}
+		initStyles := css.NewEngineWithLoader(doc, ld, baseRef).ComputeWithViewport(doc, float64(winW), float64(winH))
+		initBox := (&layout.Engine{Measurer: fonts, Images: assets}).Layout(doc, initStyles, float64(winW), float64(winH))
+		s.disp.Viewport = &vp
+		s.disp.SetBoxTree(initBox)
+
+		s.disp.OnScroll = func(*dom.Node) {
+			dirty = true
+			s.engine.DispatchWindowEvent("scroll", nil)
+		}
+		s.disp.OnLinkClick = func(href string) {
+			target := base.ResolveURL(s.pageRef, href)
+			if frag, same := samePageFragment(s.pageRef, target); same {
+				s.engine.SetHash("#" + frag)
+				return
+			}
+			pendingNav = target
+		}
+
+		for _, sc := range js.CollectScripts(doc) {
+			code := sc.Code
+			if sc.Src != "" {
+				urlStr := base.ResolveURL(baseRef, sc.Src)
+				data, err := ld.Fetch(urlStr)
+				if err != nil {
+					log.Printf("加载外链脚本失败 (%s): %v", urlStr, err)
+					continue
+				}
+				code = string(data)
+			}
+			if _, err := s.engine.ExecNamed(sc.Name, code); err != nil {
+				log.Printf("执行脚本失败 (%s): %v", sc.Name, err)
+			}
+		}
+		s.engine.DispatchWindowEvent("DOMContentLoaded", nil)
+		s.engine.DispatchWindowEvent("load", nil)
+
+		log.Println("=== DOM Tree ===")
+		log.Println("\n" + doc.Dump())
+		log.Printf("document.title = %q", doc.Title())
+		cur = s
+		dirty = true
+	}
+
 	pipeline := func(w, h int) []paint.Command {
-		styles := css.NewEngineWithLoader(doc, loader, baseRef).ComputeWithViewport(doc, float64(w), float64(h))
-		lay := &layout.Engine{Measurer: fonts, Images: assets}
-		boxTree := lay.Layout(doc, styles, float64(w), float64(h))
-		disp.SetBoxTree(boxTree)
-		return paint.Build(boxTree)
+		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
+		styles := css.NewEngineWithLoader(cur.doc, cur.loader, cur.baseRef).ComputeWithViewport(cur.doc, float64(w), float64(h))
+		lay := &layout.Engine{Measurer: fonts, Images: cur.assets}
+		boxTree := lay.Layout(cur.doc, styles, float64(w), float64(h))
+		cur.disp.Viewport = &vp
+		cur.disp.SetBoxTree(boxTree)
+		return paint.Build(boxTree, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
 	}
 	rebuild := func(w, h int) {
 		surface.SetCommands(pipeline(w, h))
 		dirty = false
 	}
 
+	loadPage(initialRef, initialSrc)
+
 	// 离屏导出模式
 	if *pngOut != "" {
 		if *virtualTime > 0 {
-			engine.AdvanceVirtualTime(time.Duration(*virtualTime) * time.Millisecond)
+			cur.engine.AdvanceVirtualTime(time.Duration(*virtualTime) * time.Millisecond)
 		}
 		rebuild(winW, winH)
 		img := surface.RenderToImage(pipeline(winW, winH), winW, winH)
@@ -201,29 +314,52 @@ func main() {
 	}
 
 	var h *host.Host
-	lastTitle := doc.Title()
+	lastTitle := cur.doc.Title()
 	h = host.New(lastTitle, winW, winH, *gpuAPI, host.Callbacks{
 		OnDraw: func(dc *gogpu.Context) {
-			if title := doc.Title(); title != lastTitle {
-				h.SetTitle(title)
-				lastTitle = title
+			if cur != nil {
+				if title := cur.doc.Title(); title != lastTitle {
+					h.SetTitle(title)
+					lastTitle = title
+				}
 			}
-			if dirty {
+			if dirty && cur != nil {
 				rebuild(dc.Width(), dc.Height())
 			}
 			if err := surface.Draw(h.App().GPUContextProvider(), dc); err != nil {
 				log.Printf("绘制失败: %v", err)
 			}
 		},
-		OnResize: func(w, h int) {
+		OnResize: func(w, height int) {
+			winW, winH = w, height
 			dirty = true
+			if cur != nil {
+				cur.engine.DispatchWindowEvent("resize", nil)
+			}
 		},
 		OnInput: func(ev gpucontext.InputEvent) {
-			handleInputEvent(disp, ev)
+			if cur != nil && handleInputEvent(cur.disp, ev) {
+				dirty = true
+			}
 		},
 		OnUpdate: func(float64) {
-			if engine.RunDueTimers() > 0 {
+			if len(pendingRAF) > 0 {
+				frames := pendingRAF
+				pendingRAF = nil
+				for _, fn := range frames {
+					fn()
+				}
+			}
+			if cur != nil && cur.engine.RunDueTimers() > 0 {
 				dirty = true
+			}
+			if pendingNav != "" {
+				target := pendingNav
+				pendingNav = ""
+				pushHistory(target)
+				loadPage(target, "")
+				lastTitle = cur.doc.Title()
+				h.SetTitle(lastTitle)
 			}
 		},
 	})
@@ -233,33 +369,83 @@ func main() {
 	}
 }
 
-// handleInputEvent 把 gogpu 平台输入事件转换为 DOM 事件并分发。
-func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) {
+// samePageFragment 判断 target 是否与当前页同源同路径（仅锚点不同），返回 fragment。
+func samePageFragment(ref, target string) (string, bool) {
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		u1, e1 := url.Parse(ref)
+		u2, e2 := url.Parse(target)
+		if e1 != nil || e2 != nil {
+			return "", false
+		}
+		if u1.Scheme == u2.Scheme && u1.Host == u2.Host && u1.Path == u2.Path && u1.RawQuery == u2.RawQuery {
+			return u2.Fragment, true
+		}
+		return "", false
+	}
+	p1 := strings.SplitN(ref, "#", 2)[0]
+	p2 := strings.SplitN(target, "#", 2)[0]
+	if p1 == p2 {
+		u, err := url.Parse(target)
+		if err != nil {
+			return "", false
+		}
+		return u.Fragment, true
+	}
+	return "", false
+}
+
+// handleInputEvent 把 gogpu 平台输入事件转换为 DOM 事件并分发，返回是否需要重绘。
+func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) bool {
 	switch e := ev.(type) {
 	case gpucontext.PointerEvent:
 		switch e.Type {
 		case gpucontext.PointerMove:
-			disp.HandlePointerMove(e.X, e.Y)
+			if disp.HandlePointerMove(e.X, e.Y) {
+				return true
+			}
 		case gpucontext.PointerDown:
 			if e.Button == gpucontext.ButtonLeft {
-				disp.HandlePointerDown(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers))
+				if disp.HandlePointerDown(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers)) {
+					return true
+				}
 			}
 		case gpucontext.PointerUp:
 			if e.Button == gpucontext.ButtonLeft {
-				disp.HandlePointerUp(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers))
+				if disp.HandlePointerUp(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers)) {
+					return true
+				}
 			}
 		case gpucontext.PointerLeave:
-			disp.SetHover(nil, e.X, e.Y)
+			if disp.SetHover(nil, e.X, e.Y) {
+				return true
+			}
 		}
 	case gpucontext.KeyEvent:
 		key, code := host.KeyToWeb(e.Key)
 		mods := host.ModsToWeb(e.Mods)
 		if e.Pressed {
-			disp.HandleKeyDown(key, code, mods)
+			prevented := disp.HandleKeyDown(key, code, mods)
+			if !prevented && disp.HandleScrollKey(key) {
+				return true
+			}
 		} else {
 			disp.HandleKeyUp(key, code, mods)
 		}
 	case gpucontext.CharEvent:
-		disp.HandleChar(e.Char)
+		if disp.HandleChar(e.Char) {
+			return true
+		}
+	case gpucontext.ScrollEvent:
+		mode := 0
+		switch e.DeltaMode {
+		case gpucontext.ScrollDeltaLine:
+			mode = 1
+		case gpucontext.ScrollDeltaPage:
+			mode = 2
+		}
+		if disp.HandleWheel(e.X, e.Y, e.DeltaX, e.DeltaY, mode, host.ModsToWeb(e.Modifiers)) {
+			return true
+		}
 	}
+	return false
 }

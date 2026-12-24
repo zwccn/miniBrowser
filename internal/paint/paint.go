@@ -24,40 +24,54 @@ const (
 	CmdImage
 	CmdControl
 	CmdCanvas
+	CmdScrollbar
 )
 
 // Command 是一条绘制指令。
 type Command struct {
-	Kind      CommandKind
-	Rect      Rect
-	Text      string
-	Color     css.Color
-	FontSize  float64
-	Bold      bool
-	Italic    bool
-	Mono      bool
-	Opacity   float64
-	LineWidth float64
-	Radius    float64
-	Image     image.Image
-	Canvas    *canvas.Surface
-	Control   layout.ControlKind
-	Checked   bool
-	Focused   bool
-	ZIndex    int   // 所属 stacking context 的 z-index
-	PaintOrder int  // 同 z-index 时的文档序
-	SubOrder  int   // 0=背景/边框，1=负 z-index 后代，2=常规内容
-	Clip      *Rect // 祖先 overflow 裁剪区（nil 表示不裁剪）
+	Kind       CommandKind
+	Rect       Rect
+	Text       string
+	Color      css.Color
+	FontSize   float64
+	Bold       bool
+	Italic     bool
+	Mono       bool
+	Opacity    float64
+	LineWidth  float64
+	Radius     float64
+	Image      image.Image
+	Canvas     *canvas.Surface
+	Control    layout.ControlKind
+	Checked    bool
+	Focused    bool
+	ZIndex     int   // 所属 stacking context 的 z-index
+	PaintOrder int   // 同 z-index 时的文档序
+	SubOrder   int   // 0=背景/边框，1=负 z-index 后代，2=常规内容
+	Clip       *Rect // 祖先 overflow 裁剪区（nil 表示不裁剪）
+
+	// CmdScrollbar 专用字段
+	Vertical bool    // true=纵向滚动条，false=横向
+	ThumbLen float64 // 滑块长度
+	ThumbPos float64 // 滑块相对轨道起点的偏移
 }
 
 // Build 遍历布局树，生成绘制指令。
 // 按 (z-index, 文档序, 层级) 稳定排序，保证定位元素与负层级正确叠放。
-func Build(root *layout.Box) []Command {
+// viewport 为可选视口矩形，供 fixed 定位元素重置裁剪与滚动偏移。
+func Build(root *layout.Box, viewport ...Rect) []Command {
 	var cmds []Command
 	if root == nil {
 		return cmds
 	}
-	visit(root, &cmds, 1, nil)
+	vp := Rect{X: 0, Y: 0, W: root.Rect.W, H: root.Rect.H}
+	if len(viewport) > 0 {
+		vp = viewport[0]
+	}
+	visit(root, &cmds, visitCtx{
+		opacity:  1,
+		viewport: &vp,
+	})
 	sort.SliceStable(cmds, func(i, j int) bool {
 		if cmds[i].ZIndex != cmds[j].ZIndex {
 			return cmds[i].ZIndex < cmds[j].ZIndex
@@ -81,11 +95,20 @@ func withOpacity(c css.Color, opacity float64) css.Color {
 	return c
 }
 
-func visit(b *layout.Box, cmds *[]Command, parentOpacity float64, parentClip *Rect) {
+// visitCtx 保存递归遍历中的累积裁剪与滚动状态。
+type visitCtx struct {
+	opacity          float64
+	clip             *Rect  // 祖先 overflow 裁剪区（视口坐标）
+	viewport         *Rect  // 视口裁剪区，fixed 元素使用
+	scrollX, scrollY float64 // 祖先累积滚动偏移（不含当前盒）
+}
+
+func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 	if b == nil || b.Style.Visibility == "hidden" {
 		return
 	}
-	opacity := parentOpacity * b.Style.Opacity
+	start := len(*cmds)
+	opacity := ctx.opacity * b.Style.Opacity
 	if opacity < 0 {
 		opacity = 0
 	}
@@ -274,22 +297,101 @@ func visit(b *layout.Box, cmds *[]Command, parentOpacity float64, parentClip *Re
 		})
 		appendDecoration(cmds, b, col, opacity, z, order, fgSub)
 	}
-	childStart := len(*cmds)
+
+	// 计算本盒贡献的滚动偏移与后代生效的累积裁剪区。
+	// 每个盒只应用自身相对祖先的 delta，祖先偏移已在祖先的递归中传递。
+	deltaX, deltaY := b.ScrollX, b.ScrollY
+	childCtx := ctx
+	childCtx.opacity = opacity
+	childCtx.scrollX = ctx.scrollX + b.ScrollX
+	childCtx.scrollY = ctx.scrollY + b.ScrollY
+	childCtx.clip = ctx.clip
+	if b.Style.Position == "fixed" {
+		// fixed 定位相对视口，不受任何祖先滚动与 overflow 裁剪影响。
+		deltaX, deltaY = -ctx.scrollX, -ctx.scrollY
+		childCtx.scrollX, childCtx.scrollY = 0, 0
+		childCtx.clip = ctx.viewport
+	}
+	if b.Clip != nil {
+		childCtx.clip = intersectClip(childCtx.clip, &Rect{X: b.Clip.X, Y: b.Clip.Y, W: b.Clip.W, H: b.Clip.H})
+	}
+
 	for _, c := range b.Children {
-		visit(c, cmds, opacity, parentClip)
+		visit(c, cmds, childCtx)
 	}
 	// 容器自身的 overflow 裁剪与滚动偏移只作用于后代命令，保留自身背景/边框完整。
-	clip := parentClip
-	if b.Clip != nil {
-		clip = intersectClip(parentClip, &Rect{X: b.Clip.X, Y: b.Clip.Y, W: b.Clip.W, H: b.Clip.H})
-	}
-	if clip != nil || b.ScrollX != 0 || b.ScrollY != 0 {
-		for i := childStart; i < len(*cmds); i++ {
-			cmd := &(*cmds)[i]
-			cmd.Rect.X -= b.ScrollX
-			cmd.Rect.Y -= b.ScrollY
-			cmd.Clip = clip
+	for i := start; i < len(*cmds); i++ {
+		cmd := &(*cmds)[i]
+		cmd.Rect.X -= deltaX
+		cmd.Rect.Y -= deltaY
+		if childCtx.clip != nil {
+			// 与祖先已设置的裁剪区取交集，避免外层覆盖内层更紧的裁剪。
+			cmd.Clip = intersectClip(cmd.Clip, childCtx.clip)
 		}
+	}
+	appendScrollbars(cmds, b, childCtx.clip, opacity, z, fgSub)
+}
+
+// appendScrollbars 在可滚动容器的右侧/底部追加 overlay 滚动条指令。
+func appendScrollbars(cmds *[]Command, b *layout.Box, clip *Rect, opacity float64, z, sub int) {
+	if clip == nil || (!b.HasVScroll && !b.HasHScroll) {
+		return
+	}
+	sbW := layout.ScrollbarWidth
+	order := 1 << 29 // 同 z-index 下绘制于容器内容之上
+	if b.HasVScroll && b.ContentH > b.ClientH {
+		trackH := b.ClientH
+		thumbH := trackH * b.ClientH / b.ContentH
+		if thumbH < 24 {
+			thumbH = 24
+		}
+		if thumbH > trackH {
+			thumbH = trackH
+		}
+		maxScroll := b.ContentH - b.ClientH
+		pos := 0.0
+		if maxScroll > 0 {
+			pos = b.ScrollY / maxScroll * (trackH - thumbH)
+		}
+		*cmds = append(*cmds, Command{
+			Kind:       CmdScrollbar,
+			Vertical:   true,
+			ThumbLen:   thumbH,
+			ThumbPos:   pos,
+			Rect:       Rect{X: clip.X + clip.W - sbW, Y: clip.Y, W: sbW, H: trackH},
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   sub,
+			Clip:       clip,
+		})
+	}
+	if b.HasHScroll && b.ContentW > b.ClientW {
+		trackW := b.ClientW
+		thumbW := trackW * b.ClientW / b.ContentW
+		if thumbW < 24 {
+			thumbW = 24
+		}
+		if thumbW > trackW {
+			thumbW = trackW
+		}
+		maxScroll := b.ContentW - b.ClientW
+		pos := 0.0
+		if maxScroll > 0 {
+			pos = b.ScrollX / maxScroll * (trackW - thumbW)
+		}
+		*cmds = append(*cmds, Command{
+			Kind:       CmdScrollbar,
+			Vertical:   false,
+			ThumbLen:   thumbW,
+			ThumbPos:   pos,
+			Rect:       Rect{X: clip.X, Y: clip.Y + clip.H - sbW, W: trackW, H: sbW},
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   sub,
+			Clip:       clip,
+		})
 	}
 }
 
