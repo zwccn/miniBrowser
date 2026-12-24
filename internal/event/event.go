@@ -73,7 +73,10 @@ type Dispatcher struct {
 	OnDefaultAction func(*Event)      // 可选：表单控件默认行为钩子
 	OnLinkClick     func(href string) // 可选：<a href> 点击导航钩子
 	OnScroll        func(*dom.Node)   // 可选：滚动发生时通知 JS 派发 scroll 事件
+	OnInvalid       func(*dom.Node)   // 可选：表单校验失败时通知宿主
+	OpenSelect      *dom.Node         // 当前展开的 <select> 下拉菜单
 	defaultValues   map[*dom.Node]string
+	customValidity  map[*dom.Node]string
 	boxByNode       map[*dom.Node]*layout.Box
 
 	mu        sync.Mutex

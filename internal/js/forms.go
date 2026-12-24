@@ -49,6 +49,7 @@ func (e *MoeEngine) buildFormAPI(n *dom.Node, obj *engine.Object) {
 			func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 				if len(args) > 0 {
 					setFormValue(e.doc, n, args[0].String())
+					e.syncValidity()
 				}
 				return moejs.Undefined(), nil
 			})
@@ -82,10 +83,72 @@ func (e *MoeEngine) buildFormAPI(n *dom.Node, obj *engine.Object) {
 			})
 	}
 
+	if n.Tag == "input" || n.Tag == "textarea" || n.Tag == "select" {
+		getRequired, setRequired := boolAccessor(e.doc, n, "required")
+		e.defineAccessor(obj, "required", getRequired, setRequired)
+		e.defineAccessor(obj, "pattern", attrAccessor(e.doc, n, "pattern"), attrAccessor(e.doc, n, "pattern"))
+		e.defineAccessor(obj, "minLength", attrAccessor(e.doc, n, "minlength"), attrAccessor(e.doc, n, "minlength"))
+		e.defineAccessor(obj, "maxLength", attrAccessor(e.doc, n, "maxlength"), attrAccessor(e.doc, n, "maxlength"))
+		e.defineAccessor(obj, "validity",
+			func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+				v := e.validity(n)
+				r := e.rt.Realm()
+				o := r.NewObject()
+				for k, b := range map[string]bool{
+					"valid": v.Valid, "valueMissing": v.ValueMissing, "patternMismatch": v.PatternMismatch,
+					"tooShort": v.TooShort, "tooLong": v.TooLong, "typeMismatch": v.TypeMismatch,
+					"customError": v.CustomError,
+				} {
+					e.defineValue(o, k, engine.Bool(b))
+				}
+				e.defineValue(o, "message", moejs.String(v.Message))
+				return engine.ObjectValue(o), nil
+			},
+			func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) { return moejs.Undefined(), nil })
+		e.defineMethod(obj, "checkValidity", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			return engine.Bool(e.validity(n).Valid), nil
+		})
+		e.defineMethod(obj, "reportValidity", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			ok := e.validity(n).Valid
+			if !ok && e.dispatcher != nil {
+				e.dispatcher.Dispatch(&event.Event{Type: "invalid", Target: n, Cancelable: true})
+			}
+			return engine.Bool(ok), nil
+		})
+		e.defineMethod(obj, "setCustomValidity", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			msg := ""
+			if len(args) > 0 {
+				msg = args[0].String()
+			}
+			if e.dispatcher != nil {
+				e.dispatcher.SetCustomValidity(n, msg)
+			}
+			return moejs.Undefined(), nil
+		})
+	}
+
+	if n.Tag == "option" {
+		e.defineAccessor(obj, "selected",
+			func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+				_, ok := n.Attr["selected"]
+				return engine.Bool(ok), nil
+			},
+			func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+				if len(args) > 0 {
+					if engine.ToBoolean(args[0]) {
+						e.doc.SetAttribute(n, "selected", "")
+					} else {
+						e.doc.RemoveAttribute(n, "selected")
+					}
+				}
+				return moejs.Undefined(), nil
+			})
+	}
+
 	if n.Tag == "form" {
 		e.defineMethod(obj, "submit", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
 			if e.dispatcher != nil {
-				e.dispatcher.Dispatch(&event.Event{Type: "submit", Target: n, Cancelable: true})
+				e.dispatcher.SubmitForm(n)
 			}
 			return moejs.Undefined(), nil
 		})
@@ -94,6 +157,12 @@ func (e *MoeEngine) buildFormAPI(n *dom.Node, obj *engine.Object) {
 				e.dispatcher.ResetForm(n)
 			}
 			return moejs.Undefined(), nil
+		})
+		e.defineMethod(obj, "checkValidity", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			return engine.Bool(e.dispatcher == nil || e.dispatcher.ValidateForm(n) == nil), nil
+		})
+		e.defineMethod(obj, "reportValidity", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			return engine.Bool(e.dispatcher == nil || e.dispatcher.ReportValidity(n)), nil
 		})
 	}
 
@@ -121,6 +190,28 @@ func (e *MoeEngine) buildFormAPI(n *dom.Node, obj *engine.Object) {
 			}
 			return moejs.Undefined(), nil
 		})
+	}
+}
+
+func attrAccessor(doc *dom.Document, n *dom.Node, key string) moejs.NativeFunc {
+	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) > 0 {
+			doc.SetAttribute(n, key, args[0].String())
+		}
+		return moejs.String(n.AttrValue(key)), nil
+	}
+}
+
+func (e *MoeEngine) validity(n *dom.Node) event.Validity {
+	if e.dispatcher == nil {
+		return event.Validity{Valid: true}
+	}
+	return e.dispatcher.ValidateControl(n)
+}
+
+func (e *MoeEngine) syncValidity() {
+	if e.dispatcher != nil {
+		e.dispatcher.SyncValidity()
 	}
 }
 

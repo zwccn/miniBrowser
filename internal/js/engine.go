@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
+	"gobrowser/internal/canvas"
 	"gobrowser/internal/css"
 	"gobrowser/internal/dom"
 	"gobrowser/internal/event"
@@ -36,8 +37,9 @@ type MoeEngine struct {
 	timers         []*timer
 	nextTimerID    int
 	clock          func() time.Time
-	canvasContexts map[*dom.Node]*engine.Object
-	ImageResolver  func(src string) image.Image // 供 Canvas 2D drawImage 加载 <img> 位图
+	canvasContexts   map[*dom.Node]*engine.Object
+	ImageResolver    func(src string) image.Image            // 供 Canvas 2D drawImage 加载 <img> 位图
+	CanvasRasterizer func(*canvas.Surface) image.Image       // 供 getImageData / toDataURL 光栅化命令序列
 
 	windowObj      *engine.Object
 	winListeners   []winListener
@@ -52,6 +54,9 @@ type MoeEngine struct {
 	styleProvider func(*dom.Node) (css.ComputedStyle, bool)
 	datasetObjs   map[*dom.Node]*engine.Object
 	customEvents  map[*engine.Object]*event.Event
+
+	Store   StorageBackend          // 可选：localStorage / cookie 持久化后端
+	cookies map[string]cookieEntry // document.cookie 内存表
 }
 
 // NewMoeEngine 创建引擎并注入 document / window / console 全局对象。
@@ -76,6 +81,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.installWindowTimers(winObj)
 	e.installWindowAPI(winObj)
 	e.installEventConstructor(winObj)
+	e.installStorageAPI(winObj, docObj)
 	return e
 }
 
@@ -355,6 +361,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 			key := args[0].String()
 			e.doc.SetAttribute(n, key, args[1].String())
 			e.SyncDataset(n, strings.ToLower(key))
+			e.syncValidity()
 		}
 		return moejs.Undefined(), nil
 	})
@@ -391,9 +398,18 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 		}
 		return moejs.String(n.AttrValue(key)), nil
 	})
+	e.defineMethod(obj, "hasAttribute", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) == 0 {
+			return engine.Bool(false), nil
+		}
+		key := strings.ToLower(args[0].String())
+		_, ok := n.Attr[key]
+		return engine.Bool(ok && !IsInternalAttr(key)), nil
+	})
 	e.defineMethod(obj, "removeAttribute", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) > 0 {
 			e.doc.RemoveAttribute(n, args[0].String())
+			e.syncValidity()
 		}
 		return moejs.Undefined(), nil
 	})

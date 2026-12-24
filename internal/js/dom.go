@@ -133,7 +133,7 @@ func (e *MoeEngine) installDOMAPI(n *dom.Node, obj *engine.Object) {
 		if len(args) == 0 || n.Type != dom.ElementNode || n.HTMLNode() == nil {
 			return engine.Bool(false), nil
 		}
-		sel, err := cascadia.Parse(args[0].String())
+		sel, err := cascadia.Parse(css.RewriteDynamicPseudo(args[0].String()))
 		if err != nil {
 			return engine.Bool(false), nil
 		}
@@ -143,7 +143,7 @@ func (e *MoeEngine) installDOMAPI(n *dom.Node, obj *engine.Object) {
 		if len(args) == 0 {
 			return moejs.Null(), nil
 		}
-		sel, err := cascadia.Parse(args[0].String())
+		sel, err := cascadia.Parse(css.RewriteDynamicPseudo(args[0].String()))
 		if err != nil {
 			return moejs.Null(), nil
 		}

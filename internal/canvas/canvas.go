@@ -65,6 +65,8 @@ const (
 	OpRestore
 	OpClipRect
 	OpDrawImage
+	OpRoundRect
+	OpPutImageData
 )
 
 // Command 是一条已快照当前绘图状态的 2D 命令。
@@ -86,6 +88,10 @@ type Command struct {
 	Draw           *Surface // 源为另一个 <canvas> 时的命令快照
 	SX, SY, SW, SH float64
 	HasSrc         bool
+
+	// Matrix 是命令执行时的 CTM（DOMMatrix 顺序 a,b,c,d,e,f）。
+	Matrix    [6]float64
+	HasMatrix bool
 }
 
 // Surface 保存 <canvas> 的位图尺寸、渐变表与绘图命令序列。
@@ -183,6 +189,11 @@ func PathPointIn(segs []PathSeg, px, py float64) bool {
 			subpaths = append(subpaths, [][2]float64{
 				{s.X, s.Y}, {s.X + s.W, s.Y}, {s.X + s.W, s.Y + s.H}, {s.X, s.Y + s.H},
 			})
+		case OpRoundRect:
+			flush()
+			if pointInRoundRect(s, px, py) {
+				return true
+			}
 		case OpArc:
 			arcs = append(arcs, s)
 		case OpClosePath:
@@ -217,6 +228,37 @@ func pointInPolygon(poly [][2]float64, px, py float64) bool {
 		j, i = i, i+1
 	}
 	return inside
+}
+
+func pointInRoundRect(s PathSeg, px, py float64) bool {
+	if px < s.X || px > s.X+s.W || py < s.Y || py > s.Y+s.H {
+		return false
+	}
+	r := s.R
+	if r <= 0 {
+		return true
+	}
+	if r > s.W/2 {
+		r = s.W / 2
+	}
+	if r > s.H/2 {
+		r = s.H / 2
+	}
+	cx, cy := px, py
+	switch {
+	case px < s.X+r && py < s.Y+r:
+		cx, cy = s.X+r, s.Y+r
+	case px > s.X+s.W-r && py < s.Y+r:
+		cx, cy = s.X+s.W-r, s.Y+r
+	case px > s.X+s.W-r && py > s.Y+s.H-r:
+		cx, cy = s.X+s.W-r, s.Y+s.H-r
+	case px < s.X+r && py > s.Y+s.H-r:
+		cx, cy = s.X+r, s.Y+s.H-r
+	default:
+		return true
+	}
+	dx, dy := px-cx, py-cy
+	return dx*dx+dy*dy <= r*r
 }
 
 func pointInArc(a PathSeg, px, py float64) bool {

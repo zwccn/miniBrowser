@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-B 批次2：Canvas/表单/Storage</title>
+<style>
+  body { font: 14px sans-serif; margin: 16px; color: #1e293b; background: #f8fafc; }
+  h2 { font-size: 17px; margin: 14px 0 8px; color: #0f172a; }
+  .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+  canvas { border: 1px solid #94a3b8; background: #fff; }
+  input, textarea, select, button { font: 13px sans-serif; padding: 4px 6px; border: 1px solid #94a3b8; border-radius: 3px; }
+  input:invalid, textarea:invalid { border-color: #dc2626; background: #fef2f2; }
+  input:valid, textarea:valid { border-color: #16a34a; }
+  #msg { margin-left: 8px; color: #0a7d3a; }
+  #err { margin-left: 8px; color: #dc2626; }
+</style>
+</head>
+<body>
+<h2>P7-B 批次2：Canvas 2D 变换与像素 / 表单控件与校验 / Web Storage</h2>
+
+<div class="card">
+  <h2>Canvas 2D (B9)</h2>
+  <canvas id="cv" width="320" height="96"></canvas>
+  <div id="cvinfo"></div>
+</div>
+
+<div class="card">
+  <h2>表单控件与约束校验 (B7)</h2>
+  <form id="f">
+    <label>用户名 <input id="user" required pattern="[A-Za-z]+" minlength="2" placeholder="至少2个英文字母"></label>
+    <label>邮箱 <input id="mail" type="email" placeholder="name@example.com"></label>
+    <button type="submit">提交</button>
+    <button type="reset">重置</button>
+    <span id="msg"></span><span id="err"></span>
+    <br><br>
+    <label>备注（Enter 换行）<br><textarea id="note" rows="2" cols="40" required>第一行</textarea></label>
+    <br><br>
+    <label>城市 <select id="city">
+      <option value="sz">深圳</option>
+      <option value="bj" selected>北京</option>
+      <option value="sh">上海</option>
+    </select></label>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Web Storage 与 Cookie (B11)</h2>
+  <div id="store"></div>
+</div>
+
+<script>
+// B9: 变换、圆角矩形、文本度量、像素读写与 DataURL
+var cv = document.getElementById('cv');
+var ctx = cv.getContext('2d');
+ctx.save();
+ctx.translate(16, 12);
+ctx.rotate(Math.PI / 12);
+ctx.scale(1.2, 1.2);
+ctx.fillStyle = '#2563eb';
+ctx.fillRect(0, 0, 40, 24);
+ctx.restore();
+ctx.beginPath();
+ctx.roundRect(96, 18, 72, 44, [10, 10, 10, 10]);
+ctx.fillStyle = '#f59e0b';
+ctx.fill();
+ctx.font = 'bold 13px sans-serif';
+ctx.fillStyle = '#0f172a';
+ctx.fillText('Hello', 190, 44);
+var px = ctx.getImageData(20, 20, 1, 1);
+ctx.putImageData(px, 200, 64);
+var url = ctx.toDataURL();
+document.getElementById('cvinfo').textContent =
+  'measureText="Hello"=' + Math.round(ctx.measureText('Hello').width) +
+  'px, getImageData R=' + px.data[0] + ', toDataURL=' + url.slice(0, 22) + '... (' + url.length + ' chars)';
+
+// B7: 约束校验与表单事件
+var form = document.getElementById('f');
+var user = document.getElementById('user');
+var note = document.getElementById('note');
+form.addEventListener('submit', function(ev) {
+  ev.preventDefault();
+  document.getElementById('msg').textContent = '提交成功：' + user.value + ' / ' + document.getElementById('city').value;
+  document.getElementById('err').textContent = '';
+});
+form.addEventListener('invalid', function() {
+  document.getElementById('err').textContent = '校验未通过：请检查必填项与格式';
+});
+document.getElementById('mail').value = 'a@b.com';
+user.value = 'Alice';
+
+// B11: localStorage / sessionStorage / document.cookie
+var hits = Number(localStorage.getItem('p7bHits') || '0') + 1;
+localStorage.setItem('p7bHits', String(hits));
+sessionStorage.setItem('p7bSession', 'alive');
+document.cookie = 'p7b=1; Path=/';
+document.getElementById('store').textContent =
+  'localStorage.p7bHits=' + localStorage.getItem('p7bHits') +
+  ' | sessionStorage.p7bSession=' + sessionStorage.getItem('p7bSession') +
+  ' | document.cookie=' + document.cookie;
+</script>
+</body>
+</html>

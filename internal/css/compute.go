@@ -18,6 +18,8 @@ const (
 	ActiveAttr        = "data-gb-active"
 	FocusAttr         = "data-gb-focus"
 	FocusVisibleAttr  = "data-gb-focus-visible"
+	ValidAttr         = "data-gb-valid"
+	InvalidAttr       = "data-gb-invalid"
 )
 
 var dynamicPseudoAttrs = strings.NewReplacer(
@@ -25,7 +27,13 @@ var dynamicPseudoAttrs = strings.NewReplacer(
 	":hover", "["+HoverAttr+"]",
 	":active", "["+ActiveAttr+"]",
 	":focus", "["+FocusAttr+"]",
+	":invalid", "["+InvalidAttr+"]",
+	":valid", "["+ValidAttr+"]",
 )
+
+// RewriteDynamicPseudo 把 :hover/:focus/:valid/:invalid 等动态伪类改写为内部属性选择器，
+// 供 JS 的 matches/closest 等选择器 API 与样式计算保持一致。
+func RewriteDynamicPseudo(sel string) string { return dynamicPseudoAttrs.Replace(sel) }
 
 // compiledRule 是带优先级与源码顺序的已编译规则。
 type compiledRule struct {

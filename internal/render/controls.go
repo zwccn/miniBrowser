@@ -103,3 +103,42 @@ func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 		_ = cc.Stroke()
 	}
 }
+
+// drawSelectPopup 绘制 <select> 展开的选项列表。
+func drawSelectPopup(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
+	r := cmd.Rect
+	if r.W <= 0 || r.H <= 0 || len(cmd.SelectOptions) == 0 {
+		return
+	}
+	itemH := cmd.SelectItemH
+	if itemH <= 0 {
+		itemH = 24
+	}
+	cc.SetRGBA(0, 0, 0, 0.12)
+	cc.DrawRectangle(r.X+2, r.Y+2, r.W, r.H)
+	_ = cc.Fill()
+	cc.SetRGBA(1, 1, 1, 1)
+	cc.DrawRectangle(r.X, r.Y, r.W, r.H)
+	_ = cc.Fill()
+	cc.SetRGBA(0.62, 0.66, 0.72, 1)
+	cc.SetLineWidth(1)
+	cc.DrawRectangle(r.X, r.Y, r.W, r.H)
+	_ = cc.Stroke()
+	face := fonts.FaceStyled(13, false, false, false)
+	cc.SetFont(face)
+	for i, label := range cmd.SelectOptions {
+		y := r.Y + float64(i)*itemH
+		if i >= len(cmd.SelectOptions) {
+			break
+		}
+		if i == cmd.SelectSelected {
+			cc.SetRGBA(0.18, 0.49, 0.91, 1)
+			cc.DrawRectangle(r.X+1, y+1, r.W-2, itemH-2)
+			_ = cc.Fill()
+			cc.SetRGBA(1, 1, 1, 1)
+		} else {
+			cc.SetRGBA(0.12, 0.15, 0.2, 1)
+		}
+		cc.DrawString(label, r.X+8, y+itemH*0.72)
+	}
+}

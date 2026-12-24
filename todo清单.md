@@ -3,7 +3,7 @@
 > 基线说明：Chrome 109（2023-01-11，V8 10.9）≈ ES2023 + CSS Level 3 完整 + Level 4 前 60%。
 > JS 语言层由 moejs 提供，已满足 ES2023；本清单仅记录 **Chrome 109 已有、miniBrowser 尚未实现** 的能力。
 > 评估文档：`docs/chrome109.md`（其第 4 节为早期设计稿对照，已过时）。
-> 当前代码基线：`df0da0e` 及后续滚动条指针交互修复（P0~P6、P7-A 及 P7-B 首批完成）。
+> 当前代码基线：`6a0f889` 及后续 P7-B 批次2（P0~P6、P7-A 及 P7-B B4/B5/B7/B9/B11 完成）。
 
 ## 工作量标记
 
@@ -46,11 +46,11 @@
 | B4 | `::before` / `::after` / `::placeholder` 伪元素 | 早期 | M | 已完成（`content` 字符串与 `attr()` 组合、合成文本盒参与行内流、表单占位符与自定义颜色） |
 | B5 | L4 选择器 `:is()` / `:where()` / `:has()` / `:focus-visible` / `:checked` / `:disabled` | 88 / 105 / 86 | M | 已完成（`:is`/`:where` 展开、`:has(> X)` 子组合器、`:focus-visible` 属性映射；`:checked`/`:disabled` 由 cascadia 原生支持） |
 | B6 | 多背景 / `background-clip`/`origin` / `conic-gradient` | 69 | M–L | 待办 |
-| B7 | `<textarea>` 多行编辑、`<select>` 下拉、表单校验（`required`/`pattern`） | 早期 | M | 待办 |
+| B7 | `<textarea>` 多行编辑、`<select>` 下拉、表单校验（`required`/`pattern`） | 早期 | M | 已完成（Enter 换行、下拉弹层与 `change`、`validity`/`checkValidity`/`reportValidity`/`setCustomValidity`、`:valid`/`:invalid` 与提交拦截） |
 | B8 | `<picture>` / `srcset` / `sizes` / `loading="lazy"` | 早期 | M | 待办 |
-| B9 | Canvas 2D 剩余：`translate/rotate/scale/setTransform`、`roundRect`、`measureText`、`getImageData`/`putImageData`、`toDataURL` | 99 | M | 待办 |
+| B9 | Canvas 2D 剩余：`translate/rotate/scale/setTransform`、`roundRect`、`measureText`、`getImageData`/`putImageData`、`toDataURL` | 99 | M | 已完成（含 `transform`/`resetTransform`/`getTransform`，ImageData.data 为普通 JS Array，roundRect 统一圆角） |
 | B10 | `fetch` / `XMLHttpRequest` + `URL` / `URLSearchParams` | 早期 | M–L | 待办 |
-| B11 | `localStorage` / `sessionStorage` / `document.cookie` | 早期 | M | 待办 |
+| B11 | `localStorage` / `sessionStorage` / `document.cookie` | 早期 | M | 已完成（按 origin 隔离，localStorage 与 Cookie 持久化到 `%LOCALAPPDATA%/miniBrowser/storage`） |
 | B12 | `ResizeObserver` / `MutationObserver` / `IntersectionObserver` | 64 / 51 | M | 待办 |
 | B13 | `scroll-behavior: smooth`、`scroll-snap`、`scroll-padding`/`scroll-margin` | 61 / 69 | M | 待办 |
 | B14 | ES Modules（`<script type="module">`）+ Import Maps | 61 / 89 | M–L | 待办 |

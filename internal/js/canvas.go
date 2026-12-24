@@ -32,6 +32,7 @@ type canvasStyle struct {
 	saved      []canvasStyle
 	gradObjs   map[*engine.Object]int
 	gradByID   map[int]*engine.Object
+	m          [6]float64 // DOMMatrix 顺序 a,b,c,d,e,f
 }
 
 func defaultCanvasStyle(s *canvas.Surface, doc *dom.Document, n *dom.Node) *canvasStyle {
@@ -41,6 +42,23 @@ func defaultCanvasStyle(s *canvas.Surface, doc *dom.Document, n *dom.Node) *canv
 		surface: s, doc: doc, node: n,
 		gradObjs: make(map[*engine.Object]int),
 		gradByID: make(map[int]*engine.Object),
+		m:        [6]float64{1, 0, 0, 1, 0, 0},
+	}
+}
+
+func identityMatrix(m [6]float64) bool {
+	return m == [6]float64{1, 0, 0, 1, 0, 0}
+}
+
+// mulMatrix 按 Canvas 2D 规范计算 current * next（先应用 next 的变换）。
+func mulMatrix(cur, next [6]float64) [6]float64 {
+	return [6]float64{
+		cur[0]*next[0] + cur[2]*next[1],
+		cur[1]*next[0] + cur[3]*next[1],
+		cur[0]*next[2] + cur[2]*next[3],
+		cur[1]*next[2] + cur[3]*next[3],
+		cur[0]*next[4] + cur[2]*next[5] + cur[4],
+		cur[1]*next[4] + cur[3]*next[5] + cur[5],
 	}
 }
 
@@ -132,6 +150,9 @@ func (e *MoeEngine) buildCanvasContext(st *canvasStyle) *engine.Object {
 		c.FillGrad, c.StrokeGrad = st.fillGrad, st.strokeGrad
 		c.LineWidth, c.Alpha = st.lineWidth, st.alpha
 		c.FontSize, c.Bold, c.Italic, c.Mono = st.fontSize, st.bold, st.italic, st.mono
+		if !identityMatrix(st.m) {
+			c.Matrix, c.HasMatrix = st.m, true
+		}
 		st.surface.Append(c)
 		st.doc.MarkDirty()
 	}
@@ -417,10 +438,61 @@ func (e *MoeEngine) buildCanvasContext(st *canvasStyle) *engine.Object {
 			})
 			return moejs.Undefined(), nil
 		}},
+		{"translate", 2, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			st.m = mulMatrix(st.m, [6]float64{1, 0, 0, 1, num(a, 0), num(a, 1)})
+			return moejs.Undefined(), nil
+		}},
+		{"scale", 2, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			st.m = mulMatrix(st.m, [6]float64{num(a, 0), 0, 0, num(a, 1), 0, 0})
+			return moejs.Undefined(), nil
+		}},
+		{"rotate", 1, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			ang := num(a, 0)
+			st.m = mulMatrix(st.m, [6]float64{math.Cos(ang), math.Sin(ang), -math.Sin(ang), math.Cos(ang), 0, 0})
+			return moejs.Undefined(), nil
+		}},
+		{"transform", 6, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			st.m = mulMatrix(st.m, [6]float64{num(a, 0), num(a, 1), num(a, 2), num(a, 3), num(a, 4), num(a, 5)})
+			return moejs.Undefined(), nil
+		}},
+		{"setTransform", 6, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			if len(a) == 0 {
+				st.m = [6]float64{1, 0, 0, 1, 0, 0}
+			} else if len(a) == 1 && a[0].IsObject() {
+				st.m = e.matrixFromObject(a[0].AsObject())
+			} else {
+				st.m = [6]float64{num(a, 0), num(a, 1), num(a, 2), num(a, 3), num(a, 4), num(a, 5)}
+			}
+			return moejs.Undefined(), nil
+		}},
+		{"resetTransform", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			st.m = [6]float64{1, 0, 0, 1, 0, 0}
+			return moejs.Undefined(), nil
+		}},
+		{"getTransform", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			return matrixObject(e.rt.Realm(), st.m), nil
+		}},
+		{"roundRect", 5, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			r := e.canvasRoundRadius(a, 4)
+			seg := canvas.PathSeg{Op: canvas.OpRoundRect, X: num(a, 0), Y: num(a, 1), W: num(a, 2), H: num(a, 3), R: r}
+			st.path = append(st.path, seg)
+			emit(canvas.Command{Op: canvas.OpRoundRect, X: seg.X, Y: seg.Y, W: seg.W, H: seg.H, R: seg.R})
+			return moejs.Undefined(), nil
+		}},
+		{"measureText", 1, func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
+			text := ""
+			if len(a) > 0 {
+				text = a[0].String()
+			}
+			res := e.rt.Realm().NewObject()
+			e.defineValue(res, "width", engine.NumberValue(estimateTextWidth(text, st.fontSize)))
+			return engine.ObjectValue(res), nil
+		}},
 	}
 	for _, m := range methods {
 		e.defineMethod(obj, m.name, m.arity, m.fn)
 	}
+	e.installCanvasPixels(obj, st)
 	return obj
 }
 

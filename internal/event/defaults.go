@@ -19,6 +19,8 @@ func InstallFormDefaults(d *Dispatcher) {
 				d.defaultValues[n] = n.AttrValue("value")
 			case "textarea":
 				d.defaultValues[n] = n.TextContent()
+			case "select":
+				d.defaultValues[n] = selectedOptionValue(n)
 			}
 		})
 	}
@@ -37,6 +39,7 @@ func InstallFormDefaults(d *Dispatcher) {
 			d.handleEdit(n, ev)
 		}
 	}
+	d.SyncValidity()
 }
 
 func (d *Dispatcher) handleClick(n *dom.Node) {
@@ -50,6 +53,10 @@ func (d *Dispatcher) handleClick(n *dom.Node) {
 	// <summary> 点击切换祖先 <details> 的 open 状态（WHATWG HTML §4.11.1）
 	if sum := closestTag(n, "summary"); sum != nil {
 		d.toggleDetails(sum)
+		return
+	}
+	if n.Type == dom.ElementNode && n.Tag == "select" {
+		d.ToggleSelect(n)
 		return
 	}
 	if n.Type != dom.ElementNode {
@@ -87,8 +94,7 @@ func (d *Dispatcher) handleClick(n *dom.Node) {
 			return
 		}
 		if typ == "submit" || (n.Tag == "button" && strings.ToLower(n.AttrValue("type")) == "submit") {
-			submitEv := &Event{Type: "submit", Target: form, Cancelable: true}
-			d.Dispatch(submitEv)
+			d.SubmitForm(form)
 		}
 	}
 }
@@ -119,9 +125,12 @@ func (d *Dispatcher) handleEdit(n *dom.Node, ev *Event) {
 	case ev.Key == "Backspace" && len(runes) > 0:
 		runes = runes[:len(runes)-1]
 		changed = true
+	case ev.Key == "Enter" && isTextarea:
+		runes = append(runes, '\n')
+		changed = true
 	case ev.Key == "Enter" && isText:
 		if form := closestForm(n); form != nil {
-			d.Dispatch(&Event{Type: "submit", Target: form, Cancelable: true})
+			d.SubmitForm(form)
 		}
 	}
 	if !changed {
@@ -133,6 +142,7 @@ func (d *Dispatcher) handleEdit(n *dom.Node, ev *Event) {
 	} else {
 		d.Doc.SetAttribute(n, "value", newVal)
 	}
+	d.SyncValidity()
 }
 
 // ResetForm 把表单内的输入控件恢复为页面加载时的初始值。
@@ -156,6 +166,22 @@ func (d *Dispatcher) resetForm(form *dom.Node) {
 				}
 			case "textarea":
 				d.Doc.SetTextContent(n, d.defaultValues[n])
+			case "select":
+				val := d.defaultValues[n]
+				for _, o := range n.Children {
+					if o.Type != dom.ElementNode || o.Tag != "option" {
+						continue
+					}
+					ov := o.AttrValue("value")
+					if ov == "" {
+						ov = o.TextContent()
+					}
+					if ov == val {
+						d.Doc.SetAttribute(o, "selected", "")
+					} else {
+						d.Doc.RemoveAttribute(o, "selected")
+					}
+				}
 			}
 		}
 		for _, c := range n.Children {
@@ -163,6 +189,7 @@ func (d *Dispatcher) resetForm(form *dom.Node) {
 		}
 	}
 	walk(form)
+	d.SyncValidity()
 }
 
 func closestForm(n *dom.Node) *dom.Node {

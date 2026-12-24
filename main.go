@@ -17,6 +17,7 @@ import (
 	"github.com/gogpu/gpucontext"
 	"gobrowser/internal/base"
 	"gobrowser/internal/browser"
+	"gobrowser/internal/canvas"
 	"gobrowser/internal/css"
 	"gobrowser/internal/dom"
 	"gobrowser/internal/event"
@@ -146,6 +147,11 @@ func main() {
 		initialSrc = defaultHTML
 	}
 
+	var diskStore js.StorageBackend
+	if *pngOut == "" {
+		diskStore = browser.NewDiskStorage()
+	}
+
 	var dirty = true
 	var cur *pageState
 	var pendingNav string
@@ -236,9 +242,14 @@ func main() {
 			}
 			return img
 		}
+		s.engine.CanvasRasterizer = func(sf *canvas.Surface) image.Image {
+			return render.RenderCanvas(sf, fonts)
+		}
 		s.engine.SetDispatcher(s.disp)
 		s.engine.SetOnScriptError(func(err error) { log.Printf("JS 异常: %v", err) })
 		s.engine.SetLocation(ref)
+		s.engine.Store = diskStore
+		s.engine.LoadCookies()
 		s.engine.SetViewport(func() (float64, float64) { return float64(winW), float64(winH) })
 		s.engine.SetNavigator(
 			func(href string) { pendingNav = base.ResolveURL(s.pageRef, href) },
@@ -329,6 +340,7 @@ func main() {
 	pipeline := func(w, h int) []paint.Command {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
 		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
+		cur.disp.SyncValidity()
 		styles, pseudos := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithPseudo(cur.doc, float64(w), float64(h))
 		cur.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := styles[n]
@@ -338,7 +350,15 @@ func main() {
 		boxTree := lay.Layout(cur.doc, styles, float64(w), float64(h))
 		cur.disp.Viewport = &vp
 		cur.disp.SetBoxTree(boxTree)
-		return paint.Build(boxTree, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
+		cmds := paint.Build(boxTree, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
+		if pop, ok := cur.disp.SelectPopup(); ok {
+			cmds = append(cmds, paint.Command{
+				Kind: paint.CmdSelectPopup,
+				Rect: paint.Rect{X: pop.Rect.X, Y: pop.Rect.Y, W: pop.Rect.W, H: pop.Rect.H},
+				SelectOptions: pop.Options, SelectSelected: pop.Selected, SelectItemH: pop.ItemH,
+			})
+		}
+		return cmds
 	}
 	var pageCmds []paint.Command
 	rebuild := func(w, h int) {
@@ -553,6 +573,9 @@ func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev
 				bar.Blur()
 			}
 			if e.Button == gpucontext.ButtonLeft {
+				if disp.HandleSelectPopupDown(e.X, e.Y) {
+					return true
+				}
 				if disp.HandleScrollbarPointerDown(e.X, e.Y) {
 					return true
 				}
@@ -595,6 +618,10 @@ func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev
 				if bar.OnReload != nil {
 					bar.OnReload()
 				}
+				return true
+			}
+			if key == "Escape" && disp != nil && disp.OpenSelect != nil {
+				disp.CloseSelect()
 				return true
 			}
 			if bar.HandleKey(key, code, mods) {

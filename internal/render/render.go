@@ -364,6 +364,8 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 					Opacity: cmd.Opacity,
 				})
 			}
+		case paint.CmdSelectPopup:
+			drawSelectPopup(cc, fonts, cmd)
 		case paint.CmdScrollbar:
 			cc.SetRGBA(0.75, 0.75, 0.75, 0.28*cmd.Opacity)
 			cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, 3)

@@ -29,6 +29,7 @@ const (
 	CmdBackground // background-image (url / linear-gradient)
 	CmdOutline    // outline
 	CmdTextShadow // text-shadow
+	CmdSelectPopup
 )
 
 // Command 是一条绘制指令。
@@ -79,6 +80,11 @@ type Command struct {
 	Placeholder         bool
 	PlaceholderColor    css.Color
 	HasPlaceholderColor bool
+
+	// CmdSelectPopup 下拉弹层
+	SelectOptions  []string
+	SelectSelected int
+	SelectItemH    float64
 }
 
 // Shift 将指令几何信息整体平移（如为窗口模式地址栏预留顶部空间）。

@@ -19,6 +19,11 @@ var canvasCache = struct {
 	entries map[*canvas.Surface]canvasCacheEntry
 }{entries: make(map[*canvas.Surface]canvasCacheEntry)}
 
+// RenderCanvas 执行 Canvas 2D 命令序列并返回光栅化位图（供像素读写与导出使用）。
+func RenderCanvas(s *canvas.Surface, fonts *FontBook) image.Image {
+	return renderCanvas(s, fonts)
+}
+
 // renderCanvas 执行 Canvas 2D 命令序列并按修订号缓存结果。
 func renderCanvas(s *canvas.Surface, fonts *FontBook) image.Image {
 	canvasCache.mu.Lock()
@@ -61,6 +66,11 @@ func drawSurface(cc *gg.Context, s *canvas.Surface, fonts *FontBook) {
 	}
 
 	for _, c := range s.Commands {
+		// DOMMatrix(a,b,c,d,e,f) → gg.Matrix[A a, B c, C e; D b, E d, F f]
+		if c.HasMatrix {
+			m := c.Matrix
+			cc.SetTransform(gg.Matrix{A: m[0], B: m[2], C: m[4], D: m[1], E: m[3], F: m[5]})
+		}
 		switch c.Op {
 		case canvas.OpFillRect:
 			setPaint(c, false)
@@ -83,6 +93,18 @@ func drawSurface(cc *gg.Context, s *canvas.Surface, fonts *FontBook) {
 			cc.LineTo(c.X, c.Y)
 		case canvas.OpRect:
 			cc.DrawRectangle(c.X, c.Y, c.W, c.H)
+		case canvas.OpRoundRect:
+			r := c.R
+			if r < 0 {
+				r = 0
+			}
+			if r > c.W/2 {
+				r = c.W / 2
+			}
+			if r > c.H/2 {
+				r = c.H / 2
+			}
+			cc.DrawRoundedRectangle(c.X, c.Y, c.W, c.H, r)
 		case canvas.OpArc:
 			cc.DrawArc(c.X, c.Y, c.R, c.Start, c.End)
 		case canvas.OpClosePath:
@@ -147,6 +169,11 @@ func drawSurface(cc *gg.Context, s *canvas.Surface, fonts *FontBook) {
 				}
 				drawSurface(cc, c.Draw, fonts)
 				cc.Pop()
+			}
+		case canvas.OpPutImageData:
+			if c.Image != nil {
+				buf := gg.ImageBufFromImage(c.Image)
+				cc.DrawImageEx(buf, gg.DrawImageOptions{X: c.X, Y: c.Y, Opacity: 1})
 			}
 		}
 	}
