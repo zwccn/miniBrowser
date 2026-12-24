@@ -64,25 +64,69 @@ func TestBarEditingAndSubmit(t *testing.T) {
 	b.OnSubmit = func(ref string) { submitted = ref }
 
 	b.Focus()
-	if !b.Focused || b.Caret != len([]rune("https://example.com")) {
-		t.Fatalf("Focus 状态异常: focused=%v caret=%d", b.Focused, b.Caret)
+	if !b.Focused || !b.Selected || b.Caret != len([]rune("https://example.com")) {
+		t.Fatalf("Focus 状态异常: focused=%v selected=%v caret=%d", b.Focused, b.Selected, b.Caret)
 	}
+	// 聚焦即全选，直接输入新地址应替换原地址而非拼接。
 	for _, r := range "/test" {
 		b.HandleChar(r)
 	}
-	if !strings.HasSuffix(b.Text, "/test") {
-		t.Fatalf("输入后地址异常: %q", b.Text)
+	if b.Text != "/test" || b.Selected {
+		t.Fatalf("全选替换异常: %q selected=%v", b.Text, b.Selected)
 	}
 	b.HandleKey("Backspace", "Backspace", event.Modifiers{})
-	if b.Text != "https://example.com/tes" {
+	if b.Text != "/tes" {
 		t.Fatalf("退格异常: %q", b.Text)
 	}
 	b.HandleKey("Enter", "Enter", event.Modifiers{})
-	if submitted != "https://example.com/tes" {
+	if submitted != "/tes" {
 		t.Fatalf("提交地址异常: %q", submitted)
 	}
-	if b.Focused {
-		t.Fatal("提交后应取消聚焦")
+	if b.Focused || b.Selected {
+		t.Fatal("提交后应取消聚焦与全选")
+	}
+}
+
+func TestBarSelectAllPasteAndClickCaret(t *testing.T) {
+	b := NewBar()
+	b.SetAddress("about:blank")
+	const w = 800
+	L := b.layout(w, b.Height)
+
+	// 点击输入框首次聚焦 -> 全选
+	if !b.HandlePointerDown(L.input.X+70, L.input.Y+L.input.H/2, w) {
+		t.Fatal("点击输入框未被消费")
+	}
+	if !b.Focused || !b.Selected {
+		t.Fatalf("首次点击应聚焦并全选: focused=%v selected=%v", b.Focused, b.Selected)
+	}
+	// 粘贴应替换 about:blank
+	if !b.Paste("https://example.com/a?b=1\n") {
+		t.Fatal("粘贴失败")
+	}
+	if b.Text != "https://example.com/a?b=1 " || b.Selected {
+		t.Fatalf("粘贴替换异常: %q", b.Text)
+	}
+	// Ctrl+A 全选 + Backspace 清空
+	b.HandleKey("a", "KeyA", event.Modifiers{Ctrl: true})
+	if !b.Selected {
+		t.Fatal("Ctrl+A 应全选")
+	}
+	b.HandleKey("Backspace", "Backspace", event.Modifiers{})
+	if b.Text != "" || b.Selected {
+		t.Fatalf("全选后退格应清空: %q", b.Text)
+	}
+	// 再次输入并点击已聚焦的输入框 -> 取消全选并定位光标
+	b.InsertText("file:///C:/tmp/a.html")
+	if !b.HandlePointerDown(L.input.X+10, L.input.Y+L.input.H/2, w) {
+		t.Fatal("二次点击未被消费")
+	}
+	if b.Selected || b.Caret == len([]rune(b.Text)) {
+		t.Fatalf("二次点击应定位光标: selected=%v caret=%d", b.Selected, b.Caret)
+	}
+	b.InsertText("X")
+	if !strings.HasPrefix(b.Text, "X") {
+		t.Fatalf("光标插入位置异常: %q", b.Text)
 	}
 }
 

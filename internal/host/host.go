@@ -65,3 +65,15 @@ func (h *Host) App() *gogpu.App { return h.app }
 
 // SetTitle 更新窗口标题（如 JS 修改 document.title 时同步）。
 func (h *Host) SetTitle(title string) { h.app.SetTitle(title) }
+
+// SetIMEEnabled 控制原生输入法是否接管键盘。
+// 地址栏需要直接接收 ASCII 键（URL / 本地路径），应传 false：
+// 否则中文输入法会拦截 WM_KEYDOWN/WM_CHAR，导致地址栏无法输入。
+func (h *Host) SetIMEEnabled(enabled bool) { h.app.SetIMEEnabled(enabled) }
+
+// ClipboardRead 读取系统剪贴板文本，用于地址栏粘贴。
+func (h *Host) ClipboardRead() (string, error) { return h.app.ClipboardRead() }
+
+// RequestRedraw 请求下一帧绘制。gogpu 采用事件驱动渲染，
+// DOM / 地址栏 / 滚动状态变化后必须调用它，否则画面不会刷新。
+func (h *Host) RequestRedraw() { h.app.RequestRedraw() }

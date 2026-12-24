@@ -105,8 +105,17 @@ func main() {
 	fontPath := flag.String("font", "", "CJK 字体文件（TTF/TTC）；留空则自动探测系统字体")
 	virtualTime := flag.Int("virtual-time", 0, "离屏模式下推进的虚拟时间（毫秒），用于执行 setTimeout/setInterval")
 	darkMode := flag.Bool("dark-mode", false, "模拟 prefers-color-scheme: dark 媒体查询")
+	logFile := flag.String("log", "", "将运行日志写入指定文件（无控制台窗口时便于排错）")
 	flag.Parse()
 	winW, winH := *winWFlag, *winHFlag
+	if *logFile != "" {
+		f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			log.Fatalf("打开日志文件失败: %v", err)
+		}
+		defer f.Close()
+		log.SetOutput(f)
+	}
 
 	// 字体、渲染表面、基础服务
 	fonts, err := render.NewFontBookWithCJK(*fontPath)
@@ -405,7 +414,15 @@ func main() {
 			}
 		},
 		OnInput: func(ev gpucontext.InputEvent) {
-			if handleInputEvent(cur.disp, bar, winW, ev) {
+			paste := func() string {
+				s, err := h.ClipboardRead()
+				if err != nil {
+					log.Printf("读取剪贴板失败: %v", err)
+					return ""
+				}
+				return s
+			}
+			if handleInputEvent(cur.disp, bar, winW, ev, paste) {
 				dirty = true
 			}
 		},
@@ -438,8 +455,15 @@ func main() {
 			}
 			bar.CanBack = histIdx > 0
 			bar.CanForward = histIdx >= 0 && histIdx < len(hist)-1
+			if dirty {
+				h.RequestRedraw()
+			}
 		},
 	})
+
+	// 关闭原生输入法接管：中文输入法会拦截 WM_KEYDOWN/WM_CHAR，
+	// 使地址栏收不到网址与本地路径的按键；关闭后字符事件直达应用。
+	h.SetIMEEnabled(false)
 
 	if err := h.Run(); err != nil {
 		log.Fatalf("运行窗口失败: %v", err)
@@ -473,7 +497,7 @@ func samePageFragment(ref, target string) (string, bool) {
 
 // handleInputEvent 把 gogpu 平台输入事件转换为地址栏操作或 DOM 事件，返回是否需要重绘。
 // 窗口模式下顶部 bar.Height 像素属于地址栏，其余事件的 y 坐标平移到页面内容坐标系。
-func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev gpucontext.InputEvent) bool {
+func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev gpucontext.InputEvent, paste func() string) bool {
 	barH := float64(bar.Height)
 	switch e := ev.(type) {
 	case gpucontext.PointerEvent:
@@ -490,6 +514,9 @@ func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev
 				return true
 			}
 		case gpucontext.PointerDown:
+			if bar.Focused {
+				bar.Blur()
+			}
 			if e.Button == gpucontext.ButtonLeft {
 				if disp.HandlePointerDown(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers)) {
 					return true
@@ -512,6 +539,12 @@ func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev
 		if e.Pressed {
 			if mods.Ctrl && key == "l" {
 				bar.Focus()
+				return true
+			}
+			if mods.Ctrl && key == "v" && bar.Focused && paste != nil {
+				if s := paste(); s != "" {
+					bar.Paste(s)
+				}
 				return true
 			}
 			if key == "F5" {

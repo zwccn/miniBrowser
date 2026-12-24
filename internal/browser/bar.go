@@ -18,7 +18,8 @@ type Bar struct {
 
 	Text       string
 	Focused    bool
-	Caret      int // rune 索引
+	Selected   bool // 地址栏文本全部选中：下一个输入字符/粘贴将替换整段
+	Caret      int  // rune 索引
 	HScroll    float64
 	Status     string // 非空时以红色提示（如加载失败）
 	StatusErr  bool
@@ -46,6 +47,7 @@ func (b *Bar) SetAddress(ref string) {
 	}
 	b.current = ref
 	b.Text = ref
+	b.Selected = false
 	b.Caret = len([]rune(ref))
 	b.HScroll = 0
 	b.Status = ""
@@ -63,15 +65,23 @@ func (b *Bar) Focus() {
 	b.Focused = true
 	b.Status = ""
 	b.HScroll = 0
-	b.Caret = len([]rune(b.Text))
+	b.SelectAll()
 	if b.OnFocus != nil {
 		b.OnFocus()
 	}
 }
 
+// SelectAll 选中整个地址。
+func (b *Bar) SelectAll() {
+	b.Selected = true
+	b.Caret = len([]rune(b.Text))
+	b.HScroll = 0
+}
+
 // Blur 取消聚焦并恢复当前地址。
 func (b *Bar) Blur() {
 	b.Focused = false
+	b.Selected = false
 	b.SetAddress(b.current)
 }
 
@@ -189,15 +199,21 @@ func (b *Bar) Commands(w, h int, fonts *render.FontBook) []paint.Command {
 		})
 	} else {
 		runes := []rune(b.Text)
-		b.ensureCaretVisible(L.input.W-20, fonts)
 		avail := L.input.W - 20
+		if b.Focused && !b.Selected {
+			b.ensureCaretVisible(avail, fonts)
+		}
 		start := b.visibleStart(runes, avail, fonts)
 		visible := visibleSlice(runes, start, avail, fonts)
+		if b.Focused && b.Selected && visible != "" {
+			selW := textWidth(visible, fonts)
+			cmds = append(cmds, rectCmd(paint.Rect{X: textX - 2, Y: L.input.Y + 4, W: selW + 4, H: L.input.H - 8}, "#cfe4ff"))
+		}
 		cmds = append(cmds, paint.Command{
 			Kind: paint.CmdText, Rect: paint.Rect{X: textX, Y: textY, W: avail, H: 16},
 			Text: visible, Color: rgb("#1b2430"), FontSize: 13, Clip: &clip,
 		})
-		if b.Focused {
+		if b.Focused && !b.Selected {
 			caretX := textWidth(string(runes[:min(b.Caret, len(runes))]), fonts) - b.HScroll
 			prefixW := textWidth(string(runes[:start]), fonts)
 			caretX -= prefixW
@@ -302,8 +318,13 @@ func (b *Bar) HandlePointerDown(x, y float64, winWidth int) bool {
 		b.submit()
 		return true
 	case inRect(L.input, x, y):
-		b.Focus()
-		b.Caret = caretFromX(b.Text, x-L.input.X-10, nil)
+		if !b.Focused {
+			b.Focus() // 首次聚焦：全选当前地址，直接输入即可替换
+		} else {
+			b.Selected = false
+			b.Status = ""
+			b.Caret = caretFromX(b.Text, x-L.input.X-10+b.HScroll, nil)
+		}
 		return true
 	}
 	return true
@@ -339,6 +360,29 @@ func (b *Bar) HandleKey(key, code string, mods event.Modifiers) bool {
 		b.Blur()
 		return true
 	case "Backspace":
+		if b.Selected {
+			b.Text = ""
+			b.Selected = false
+			b.Caret = 0
+			b.HScroll = 0
+			b.Status = ""
+			return true
+		}
+		if mods.Ctrl || mods.Meta {
+			// 删除光标前的整个词（路径分隔前的内容）。
+			runes := []rune(b.Text)
+			end := b.Caret
+			for b.Caret > 0 {
+				b.Caret--
+				if runes[b.Caret] == '/' || runes[b.Caret] == '\\' || runes[b.Caret] == ' ' {
+					b.Caret++
+					break
+				}
+			}
+			b.Text = string(runes[:b.Caret]) + string(runes[end:])
+			b.Status = ""
+			return true
+		}
 		if b.Caret > 0 {
 			runes := []rune(b.Text)
 			b.Text = string(runes[:b.Caret-1]) + string(runes[b.Caret:])
@@ -347,6 +391,14 @@ func (b *Bar) HandleKey(key, code string, mods event.Modifiers) bool {
 		}
 		return true
 	case "Delete":
+		if b.Selected {
+			b.Text = ""
+			b.Selected = false
+			b.Caret = 0
+			b.HScroll = 0
+			b.Status = ""
+			return true
+		}
 		runes := []rune(b.Text)
 		if b.Caret < len(runes) {
 			b.Text = string(runes[:b.Caret]) + string(runes[b.Caret+1:])
@@ -354,24 +406,28 @@ func (b *Bar) HandleKey(key, code string, mods event.Modifiers) bool {
 		}
 		return true
 	case "ArrowLeft":
+		b.Selected = false
 		if b.Caret > 0 {
 			b.Caret--
 		}
 		return true
 	case "ArrowRight":
+		b.Selected = false
 		if b.Caret < len([]rune(b.Text)) {
 			b.Caret++
 		}
 		return true
 	case "Home":
+		b.Selected = false
 		b.Caret = 0
 		return true
 	case "End":
+		b.Selected = false
 		b.Caret = len([]rune(b.Text))
 		return true
 	case "a":
 		if mods.Ctrl || mods.Meta {
-			b.Caret = len([]rune(b.Text))
+			b.SelectAll()
 			return true
 		}
 	}
@@ -380,14 +436,38 @@ func (b *Bar) HandleKey(key, code string, mods event.Modifiers) bool {
 
 // HandleChar 处理提交的文本输入。
 func (b *Bar) HandleChar(r rune) bool {
-	if !b.Focused || r < 32 {
+	if r < 32 {
 		return false
 	}
+	return b.InsertText(string(r))
+}
+
+// InsertText 在光标处插入文本；若地址处于全选状态则替换整段。
+func (b *Bar) InsertText(s string) bool {
+	if !b.Focused || s == "" {
+		return false
+	}
+	if b.Selected {
+		b.Text = ""
+		b.Selected = false
+		b.Caret = 0
+		b.HScroll = 0
+	}
 	runes := []rune(b.Text)
-	b.Text = string(runes[:b.Caret]) + string(r) + string(runes[b.Caret:])
-	b.Caret++
+	ins := []rune(s)
+	b.Text = string(runes[:b.Caret]) + string(ins) + string(runes[b.Caret:])
+	b.Caret += len(ins)
 	b.Status = ""
 	return true
+}
+
+// Paste 插入剪贴板文本（换行与制表符折叠为空格）。
+func (b *Bar) Paste(s string) bool {
+	if !b.Focused {
+		return false
+	}
+	s = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(s)
+	return b.InsertText(s)
 }
 
 func (b *Bar) submit() {
@@ -400,6 +480,7 @@ func (b *Bar) submit() {
 		b.OnSubmit(raw)
 	}
 	b.Focused = false
+	b.Selected = false
 }
 
 func min(a, b int) int {

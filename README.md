@@ -58,10 +58,12 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 ## 构建与运行
 
 ```bash
-CGO_ENABLED=0 go build -o gobrowser.exe .
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o gobrowser_amd64.exe .
+# Windows 无控制台窗口构建（双击 build.bat 或执行下面命令）
+CGO_ENABLED=0 go build -ldflags="-H windowsgui" -o gobrowser.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o gobrowser_amd64.exe .
 
 ./gobrowser.exe                     # 窗口模式，内置 hello 页面（含 JS 脚本）
+./gobrowser.exe -log run.log        # 无控制台时把日志写入文件，便于排错
 ./gobrowser.exe -html demo.html     # 加载本地 HTML
 ./gobrowser.exe -url http://...     # 从 HTTP(S) 加载 HTML
 ./gobrowser.exe -png hello.png      # 离屏渲染导出 PNG（不启动窗口）
@@ -88,7 +90,8 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o gobrowser_amd64.exe .
 
 启动窗口后顶部提供 44px 地址栏，方便直接测试网页：
 
-- `Ctrl+L` 聚焦地址栏（或点击输入框），输入后按 `Enter` 或点 `Go` 导航；`Esc` 取消并恢复当前地址。
+- `Ctrl+L` 聚焦地址栏（或点击输入框），聚焦时整段地址高亮选中，直接输入或 `Ctrl+V` 粘贴即可替换；按 `Enter` 或点 `Go` 导航，`Esc` 取消并恢复当前地址。已聚焦时再次点击输入框可定位光标做局部编辑，`Ctrl+A` 重新全选。
+- 启动时自动关闭原生输入法接管（`SetIMEEnabled(false)`），避免中文输入法拦截 `WM_KEYDOWN/WM_CHAR` 导致地址栏收不到网址按键；若需输入中文路径，可先复制路径再用 `Ctrl+V` 粘贴。
 - 支持 `http://...` / `https://...`、本地绝对路径与相对路径（相对当前页目录，目录自动补 `index.html`）、`file:///` URL，以及裸域名（自动补 `https://`）；加载失败时在地址栏显示红色错误提示并保留当前页面。
 - `<` 后退、`>` 前进、`R` 刷新、`F5` 刷新；点击页面内 `<a href>`、锚点与 `history.back()` 均会同步更新地址栏。
 - 地址栏占据窗口顶部 44px，页面视口为剩余高度；所有指针/滚轮坐标已做偏移，离屏 `-png` 导出模式不显示地址栏，不影响黄金图回归。
