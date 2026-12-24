@@ -379,16 +379,36 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		case paint.CmdSelectPopup:
 			drawSelectPopup(cc, fonts, cmd)
 		case paint.CmdScrollbar:
-			cc.SetRGBA(0.75, 0.75, 0.75, 0.28*cmd.Opacity)
-			cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, 3)
-			_ = cc.Fill()
-			cc.SetRGBA(0.35, 0.35, 0.35, 0.55*cmd.Opacity)
-			if cmd.Vertical {
-				cc.DrawRoundedRectangle(cmd.Rect.X+1.5, cmd.Rect.Y+cmd.ThumbPos, cmd.Rect.W-3, cmd.ThumbLen, 3)
-			} else {
-				cc.DrawRoundedRectangle(cmd.Rect.X+cmd.ThumbPos, cmd.Rect.Y+1.5, cmd.ThumbLen, cmd.Rect.H-3, 3)
+			trackR, trackG, trackB, trackA := 0.75, 0.75, 0.75, 0.28
+			if cmd.HasScrollbarTrackColor {
+				c := cmd.ScrollbarTrackColor
+				trackR, trackG, trackB, trackA = c.R, c.G, c.B, c.A
 			}
+			trackRadius := cmd.ScrollbarTrackRadius
+			if !cmd.HasScrollbarTrackColor && trackRadius == 0 {
+				trackRadius = 3
+			}
+			cc.SetRGBA(trackR, trackG, trackB, trackA*cmd.Opacity)
+			cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, trackRadius)
 			_ = cc.Fill()
+			if cmd.ThumbLen > 0 {
+				thumbR, thumbG, thumbB, thumbA := 0.35, 0.35, 0.35, 0.55
+				if cmd.HasScrollbarThumbColor {
+					c := cmd.ScrollbarThumbColor
+					thumbR, thumbG, thumbB, thumbA = c.R, c.G, c.B, c.A
+				}
+				thumbRadius := cmd.ScrollbarThumbRadius
+				if !cmd.HasScrollbarThumbColor && thumbRadius == 0 {
+					thumbRadius = 3
+				}
+				cc.SetRGBA(thumbR, thumbG, thumbB, thumbA*cmd.Opacity)
+				if cmd.Vertical {
+					cc.DrawRoundedRectangle(cmd.Rect.X+1.5, cmd.Rect.Y+cmd.ThumbPos, cmd.Rect.W-3, cmd.ThumbLen, thumbRadius)
+				} else {
+					cc.DrawRoundedRectangle(cmd.Rect.X+cmd.ThumbPos, cmd.Rect.Y+1.5, cmd.ThumbLen, cmd.Rect.H-3, thumbRadius)
+				}
+				_ = cc.Fill()
+			}
 		}
 		if cmd.Clip != nil {
 			cc.Pop()

@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>P7-C 批次1：级联层 / @property / lh / 逻辑属性</title>
+<style>
+	@layer reset, theme;
+	@property --brand {
+		syntax: "<color>";
+		inherits: true;
+		initial-value: #336699;
+	}
+	@property --local-gap {
+		syntax: "<length>";
+		inherits: false;
+		initial-value: 8px;
+	}
+	@property --bad-color {
+		syntax: "<color>";
+		inherits: true;
+		initial-value: #ee6622;
+	}
+	html { font-size: 16px; line-height: 1.5; }
+	body { margin: 16px; font-family: sans-serif; }
+	h2 { font-size: 18px; margin: 12px 0 6px; }
+	.row { display: flex; gap: 12px; align-items: flex-start; }
+	.box { inline-size: 140px; block-size: 60px; border: 1px solid #333; }
+	@layer reset {
+		#layer-a { background: #ffdddd; }
+		#layer-b { background: #ffdddd; }
+	}
+	@layer theme {
+		#layer-a { background: #ddeeff; }
+		#layer-b { background: #ddeeff; }
+	}
+	#layer-b { background: #ddffdd; } /* 未分层覆盖所有层 */
+	#prop-default { background: var(--brand); }
+	#prop-inherit { --brand: #cc2288; }
+	#prop-inherit span { background: var(--brand); }
+	#prop-bad { --bad-color: not-a-color; background: var(--bad-color); }
+	#lh-box { font-size: 20px; line-height: 2; height: 2lh; margin-block: 1rlh; background: #fff2cc; border: 1px solid #b8860b; }
+	#logical { inline-size: 200px; block-size: 70px; margin-inline: 24px 12px;
+		padding-inline-start: 18px; padding-block: 8px; background: #e8f5e9; border: 1px solid #2e7d32; }
+	#logical-inner { inline-size: 100%; block-size: 100%; background: #c8e6c9; }
+	.label { font-size: 12px; }
+</style></head>
+<body>
+<h2>@layer：后层覆盖先层，未分层覆盖所有层</h2>
+<div class="row">
+	<div><div id="layer-a" class="box"></div><div class="label">theme 层（蓝）</div></div>
+	<div><div id="layer-b" class="box"></div><div class="label">未分层（绿）</div></div>
+</div>
+<h2>@property：类型校验 / 继承 / 初始值</h2>
+<div class="row">
+	<div id="prop-default" class="box"></div>
+	<div id="prop-inherit"><div class="box"><span>继承值</span></div></div>
+	<div id="prop-bad" class="box"></div>
+</div>
+<h2>lh / rlh 单位</h2>
+<div id="lh-box">height: 2lh（2×40px）</div>
+<h2>逻辑属性：inline-size / margin-inline / padding-inline-start</h2>
+<div id="logical"><div id="logical-inner"></div></div>
+</body></html>

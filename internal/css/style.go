@@ -192,6 +192,7 @@ type Length struct {
 // ResolveCtx 是长度换算所需的上下文。
 type ResolveCtx struct {
 	FontSize, RootFontSize                    float64
+	LineHeight, RootLineHeight                float64 // lh / rlh 单位基准（像素）
 	ViewportW, ViewportH, ContainingW, ContainingH float64
 }
 
@@ -233,6 +234,16 @@ func (l Length) resolveSingle(c ResolveCtx) float64 {
 		return l.Val * c.FontSize
 	case "rem":
 		return l.Val * root
+	case "lh":
+		if c.LineHeight > 0 {
+			return l.Val * c.LineHeight
+		}
+		return l.Val * c.FontSize * 1.2
+	case "rlh":
+		if c.RootLineHeight > 0 {
+			return l.Val * c.RootLineHeight
+		}
+		return l.Val * root * 1.2
 	case "vw":
 		return l.Val * c.ViewportW / 100
 	case "vh":
@@ -283,6 +294,14 @@ func parseLength(s string) (Length, bool) {
 	if strings.HasSuffix(s, "rem") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "rem"), 64)
 		return Length{Val: v, Unit: "rem"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "rlh") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "rlh"), 64)
+		return Length{Val: v, Unit: "rlh"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "lh") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "lh"), 64)
+		return Length{Val: v, Unit: "lh"}, err == nil && v >= 0
 	}
 	if strings.HasSuffix(s, "vw") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "vw"), 64)
@@ -487,6 +506,22 @@ type ComputedStyle struct {
 	PseudoContent       string // ::before / ::after 的 content 文本
 	PlaceholderColor    Color  // ::placeholder 颜色
 	HasPlaceholderColor bool
+
+	// P7-C 自定义属性计算值快照（含 @property 注册初始值）
+	CustomProps map[string]string
+
+	// P7-C 滚动条外观（::-webkit-scrollbar*）与滚动行为
+	ScrollbarWidth         float64 // 0 表示默认 10px
+	ScrollbarTrackColor    Color
+	ScrollbarThumbColor    Color
+	HasScrollbarTrackColor bool
+	HasScrollbarThumbColor bool
+	ScrollbarTrackRadius   float64
+	ScrollbarThumbRadius   float64
+	ScrollbarGutter        string // "auto" | "stable" | "stable both-edges"
+	OverscrollBehaviorX    string // "auto" | "contain" | "none"
+	OverscrollBehaviorY    string
+	Inert                  bool // HTML inert 属性（阻止命中与焦点）
 }
 
 // DefaultStyle 返回 UA 默认样式（继承属性在 compute 阶段填充）。
@@ -531,6 +566,9 @@ func DefaultStyle() ComputedStyle {
 		JustifyItems:    "normal",
 		Overflow:       "visible",
 		ScrollBehavior: "auto",
+		ScrollbarGutter: "auto",
+		OverscrollBehaviorX: "auto",
+		OverscrollBehaviorY: "auto",
 		ScrollSnapType: "none",
 		ScrollSnapAlign: "none",
 		TransformOriginX: Length{Val: 50, Unit: "%"},
@@ -572,9 +610,12 @@ type Declaration struct {
 }
 
 // Rule 是一条样式规则：selector + 声明列表。
+// Layer 非空时表示该规则位于 @layer 级联层中；LayerOrder 为层在文档中的声明序号。
 type Rule struct {
-	Selector string
-	Decls    []Declaration
+	Selector   string
+	Decls      []Declaration
+	Layer      string
+	LayerOrder int
 }
 
 // ParseDeclarations 解析形如 "color: red; font-size: 24px" 的声明块。
@@ -708,6 +749,7 @@ func (s *ComputedStyle) Apply(decls []Declaration) {
 
 // ApplyWith 按给定上下文把声明应用到样式上。
 func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
+	decls = normalizeLogicalDecls(decls)
 	ctx := c
 	for _, d := range decls {
 		v := strings.TrimSpace(d.Value)
@@ -854,21 +896,47 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 				s.BorderCollapse = strings.ToLower(strings.TrimSpace(v))
 			}
 		case "line-height":
+			// line-height 自身的 lh 单位按 CSS Values 4 视为 1em，避免循环依赖。
+			lhCtx := ctx
+			lhCtx.LineHeight = ctx.FontSize
 			if strings.EqualFold(v, "normal") {
 				s.LineHeight = 1.2
 			} else if l, ok := parseLength(v); ok {
 				switch l.Unit {
 				case "px", "pt":
 					if s.FontSize > 0 {
-						s.LineHeight = l.Resolve(ctx) / s.FontSize
+						s.LineHeight = l.Resolve(lhCtx) / s.FontSize
 					}
 				default:
-					if px := l.Resolve(ctx); px > 0 {
+					if px := l.Resolve(lhCtx); px > 0 {
 						s.LineHeight = px / s.FontSize
 					}
 				}
 			} else if f, ok := parseCSSFloat(v); ok && f > 0 {
 				s.LineHeight = f
+			}
+		case "scrollbar-gutter":
+			low := strings.ToLower(v)
+			switch low {
+			case "auto", "stable", "stable both-edges":
+				s.ScrollbarGutter = low
+			}
+		case "overscroll-behavior":
+			fields := strings.Fields(strings.ToLower(v))
+			if len(fields) >= 1 && validOverscroll(fields[0]) {
+				s.OverscrollBehaviorX = fields[0]
+				s.OverscrollBehaviorY = fields[0]
+			}
+			if len(fields) >= 2 && validOverscroll(fields[1]) {
+				s.OverscrollBehaviorY = fields[1]
+			}
+		case "overscroll-behavior-x":
+			if validOverscroll(strings.ToLower(v)) {
+				s.OverscrollBehaviorX = strings.ToLower(v)
+			}
+		case "overscroll-behavior-y":
+			if validOverscroll(strings.ToLower(v)) {
+				s.OverscrollBehaviorY = strings.ToLower(v)
 			}
 		case "text-align":
 			switch strings.ToLower(v) {
@@ -910,6 +978,10 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 		applyGridProperty(s, d.Property, v)
 		applyAnimationProperty(s, d.Property, v)
 	}
+}
+
+func validOverscroll(s string) bool {
+	return s == "auto" || s == "contain" || s == "none"
 }
 
 func validBorderStyle(s string) bool {

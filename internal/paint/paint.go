@@ -93,6 +93,14 @@ type Command struct {
 	HasTransform bool
 	BlendMode    string // mix-blend-mode: normal | multiply | screen | overlay
 	Filter       string // filter 函数列表
+
+	// P7-C ::-webkit-scrollbar 外观
+	ScrollbarTrackColor    css.Color
+	ScrollbarThumbColor    css.Color
+	HasScrollbarTrackColor bool
+	HasScrollbarThumbColor bool
+	ScrollbarTrackRadius   float64
+	ScrollbarThumbRadius   float64
 }
 
 // Shift 将指令几何信息整体平移（如为窗口模式地址栏预留顶部空间）。
@@ -552,16 +560,22 @@ func appendScrollbars(cmds *[]Command, b *layout.Box, clip *Rect, opacity float6
 			pos, length = g.Thumb.X-g.Track.X, g.Thumb.W
 		}
 		*cmds = append(*cmds, Command{
-			Kind:       CmdScrollbar,
-			Vertical:   g.Vertical,
-			ThumbLen:   length,
-			ThumbPos:   pos,
-			Rect:       Rect(g.Track),
-			Opacity:    opacity,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   sub,
-			Clip:       clip,
+			Kind:                   CmdScrollbar,
+			Vertical:               g.Vertical,
+			ThumbLen:               length,
+			ThumbPos:               pos,
+			Rect:                   Rect(g.Track),
+			Opacity:                opacity,
+			ZIndex:                 z,
+			PaintOrder:             order,
+			SubOrder:               sub,
+			Clip:                   clip,
+			ScrollbarTrackColor:    g.TrackColor,
+			ScrollbarThumbColor:    g.ThumbColor,
+			HasScrollbarTrackColor: g.HasTrackColor,
+			HasScrollbarThumbColor: g.HasThumbColor,
+			ScrollbarTrackRadius:   g.TrackRadius,
+			ScrollbarThumbRadius:   g.ThumbRadius,
 		})
 	}
 }

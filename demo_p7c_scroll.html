@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>P7-C 批次2：滚动条外观 / gutter / inert</title>
+<style>
+	body { margin: 16px; font-family: sans-serif; }
+	h2 { font-size: 18px; margin: 10px 0 6px; }
+	.row { display: flex; gap: 16px; align-items: flex-start; }
+	.pane { width: 180px; padding: 8px; border: 1px solid #999; background: #fafafa; }
+	.label { font-size: 12px; margin-top: 4px; }
+	#styled { height: 150px; overflow: auto; }
+	#styled::-webkit-scrollbar { width: 14px; }
+	#styled::-webkit-scrollbar-track { background: #e3e8ef; border-radius: 7px; }
+	#styled::-webkit-scrollbar-thumb { background: #336699; border-radius: 7px; }
+	#stable { height: 150px; overflow: auto; scrollbar-gutter: stable; }
+	#both { height: 150px; overflow: auto; scrollbar-gutter: stable both-edges; }
+	.item { height: 32px; margin: 2px 0; background: #dbeafe; border: 1px solid #93c5fd; }
+	#inert-box { padding: 10px; border: 1px dashed #888; width: 300px; }
+	button { display: block; margin: 4px 0; padding: 4px 12px; }
+</style></head>
+<body>
+<h2>::-webkit-scrollbar 外观定制</h2>
+<div class="row">
+	<div class="pane"><div id="styled">
+		<div class="item">第 1 行</div><div class="item">第 2 行</div><div class="item">第 3 行</div>
+		<div class="item">第 4 行</div><div class="item">第 5 行</div><div class="item">第 6 行</div>
+		<div class="item">第 7 行</div><div class="item">第 8 行</div>
+	</div><div class="label">14px 蓝色圆角滑块</div></div>
+	<div class="pane"><div id="stable">内容不溢出</div>
+	<div class="label">scrollbar-gutter: stable</div></div>
+	<div class="pane"><div id="both">两侧预留 gutter</div>
+	<div class="label">stable both-edges</div></div>
+</div>
+<h2>overscroll-behavior + inert</h2>
+<div id="inert-box" inert>
+	<button>此按钮位于 inert 容器内，不可点击/聚焦</button>
+</div>
+<div class="label">inert 不隐藏内容，仅阻断命中与焦点</div>
+</body></html>

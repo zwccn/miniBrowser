@@ -1,7 +1,7 @@
 # gobrowser
 
-纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-B 全部完成）。
-标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3/4 子集，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@font-face`、阴影/渐变背景/文本与视觉属性、伪元素与 L4 选择器子集；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
+纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-C 批次1~2 全部完成）。
+标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3/4 子集，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@layer`/`@property`/`lh`/逻辑属性、`@font-face`、阴影/渐变背景/文本与视觉属性、伪元素与 L4 选择器子集、`::-webkit-scrollbar`/`scrollbar-gutter`/`overscroll-behavior`/`inert`；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
 
 ## 数据链路
 
@@ -53,6 +53,7 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **Observers 与滚动行为（P7-B 批次4）**：`MutationObserver` / `ResizeObserver` / `IntersectionObserver`（`observe`/`unobserve`/`disconnect`/`takeRecords`）；`scroll-behavior: smooth`、`scroll-snap-type` / `scroll-snap-align`、`scroll-padding` / `scroll-margin`。
 - **网络 API 与 ES Modules（P7-B 批次5）**：`URL` / `URLSearchParams`、`fetch`（Promise + `Response.text()`/`json()`/`headers`）、`XMLHttpRequest`（同步/异步、`responseType='json'`）；`<script type="module">` 与 `<script type="importmap">`（`imports` / `scopes`）。
 - **Grid / transform / 动画 / 视觉特效（P7-B 批次6）**：CSS Grid L1（`fr`/`px`/`%`/`auto`/`minmax`/`repeat` 轨道、`grid-column`/`grid-row` 线号与 `span`、`gap`、稀疏自动放置与对齐）；CSS `transform` 与独立 `translate`/`rotate`/`scale`、`transform-origin`；`@keyframes` / `animation` / `transition`（颜色、数值、长度、矩阵插值与缓动）；`filter`（`grayscale`/`sepia`/`invert`/`brightness`/`contrast`/`saturate`/`opacity`）与 `mix-blend-mode`（`multiply`/`screen`/`overlay`）。
+- **级联层 / 注册属性 / 逻辑属性与滚动行为（P7-C）**：`@layer`（跨样式表全局层顺序、未分层覆盖与 `!important` 层序反转）、`@property`（`syntax` 类型校验、`inherits`、`initial-value`）、`lh`/`rlh` 单位、逻辑属性（`margin`/`padding`/`inset`/`border` 的 `inline`/`block`、`inline-size`/`block-size`）；`overscroll-behavior`（滚动链与 `contain`/`none` 阻断）、`scrollbar-gutter`（`stable`/`stable both-edges`）、`::-webkit-scrollbar` 外观定制（宽度、轨道与滑块背景/圆角）、HTML `inert`（命中与焦点屏蔽）。
 
 ## JS 交互与脏标记
 
@@ -87,6 +88,8 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" 
 ./gobrowser.exe -html demo_p7_css.html -width 720 -height 460 -png p7_css.png
 ./gobrowser.exe -html demo_p7_css.html -dark-mode -width 720 -height 460 -png p7_css_dark.png
 ./gobrowser.exe -html demo_p7b_pseudo.html -width 720 -height 430 -png p7b_pseudo.png
+./gobrowser.exe -html demo_p7c_css.html -width 720 -height 640 -png p7c_css.png
+./gobrowser.exe -html demo_p7c_scroll.html -width 700 -height 420 -png p7c_scroll.png
 ./gobrowser.exe -font C:/Windows/Fonts/simhei.ttf -html demo_p4_cn.html -png p4_cn.png  # 指定单一 CJK 字体
 ./gobrowser.exe -gpu software       # 指定图形后端
 ```

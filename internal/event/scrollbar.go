@@ -56,6 +56,9 @@ func (d *Dispatcher) scrollbarHits() []scrollbarHit {
 		if b.Clip != nil {
 			clip = intersectRect(clip, b.Clip)
 		}
+		if b.Style.Inert {
+			return
+		}
 		for _, c := range b.Children {
 			walk(c, clip)
 		}
@@ -63,6 +66,9 @@ func (d *Dispatcher) scrollbarHits() []scrollbarHit {
 			return
 		}
 		for _, g := range b.Scrollbars(clip) {
+			if !g.Interactive {
+				continue
+			}
 			hit := scrollbarHit{
 				node: b.Node, vertical: g.Vertical, maxScroll: g.MaxScroll,
 			}
@@ -92,7 +98,7 @@ func (d *Dispatcher) hitScrollbar(x, y float64) (scrollbarHit, scrollbarZone) {
 		if h.vertical {
 			pos, cross = y, x
 		}
-		if pos < h.trackPos || pos > h.trackPos+h.trackLen ||
+		if h.thumbLen <= 0 || pos < h.trackPos || pos > h.trackPos+h.trackLen ||
 			cross < h.crossPos || cross > h.crossPos+h.crossLen {
 			continue
 		}

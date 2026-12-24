@@ -320,7 +320,9 @@ func (e *MoeEngine) computedStyleValue(n *dom.Node) moejs.Value {
 			st = got
 		}
 	}
-	ctx := css.ResolveCtx{FontSize: st.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600, ContainingW: 800, ContainingH: 600}
+	ctx := css.ResolveCtx{FontSize: st.FontSize, RootFontSize: 16,
+		LineHeight: st.FontSize * st.LineHeight, RootLineHeight: 16 * 1.2,
+		ViewportW: 800, ViewportH: 600, ContainingW: 800, ContainingH: 600}
 	lenStr := func(l css.Length) string {
 		if l.IsAuto() {
 			return "auto"
@@ -390,6 +392,25 @@ func (e *MoeEngine) computedStyleValue(n *dom.Node) moejs.Value {
 		"aspect-ratio":       fmt.Sprintf("%g", st.AspectRatio),
 		"text-transform":     st.TextTransform,
 		"word-break":         st.WordBreak,
+		// P7-C 逻辑属性别名（水平书写模式）
+		"inline-size":            lenStr(st.Width),
+		"block-size":             lenStr(st.Height),
+		"min-inline-size":        lenStr(st.MinWidth),
+		"min-block-size":         lenStr(st.MinHeight),
+		"max-inline-size":        lenStr(st.MaxWidth),
+		"max-block-size":         lenStr(st.MaxHeight),
+		"margin-inline-start":    lenStr(st.Margin.Left),
+		"margin-inline-end":      lenStr(st.Margin.Right),
+		"margin-block-start":     lenStr(st.Margin.Top),
+		"margin-block-end":       lenStr(st.Margin.Bottom),
+		"padding-inline-start":   lenStr(st.Padding.Left),
+		"padding-inline-end":     lenStr(st.Padding.Right),
+		"padding-block-start":    lenStr(st.Padding.Top),
+		"padding-block-end":      lenStr(st.Padding.Bottom),
+		"inset-inline-start":     lenStr(st.Left),
+		"inset-inline-end":       lenStr(st.Right),
+		"inset-block-start":      lenStr(st.Top),
+		"inset-block-end":        lenStr(st.Bottom),
 	}
 	for k, v := range props {
 		e.defineValue(obj, k, moejs.String(v))
@@ -403,6 +424,14 @@ func (e *MoeEngine) computedStyleValue(n *dom.Node) moejs.Value {
 			return moejs.String(""), nil
 		}
 		key := strings.ToLower(strings.TrimSpace(args[0].String()))
+		if strings.HasPrefix(key, "--") {
+			if st.CustomProps != nil {
+				if v, ok := st.CustomProps[key]; ok {
+					return moejs.String(v), nil
+				}
+			}
+			return moejs.String(""), nil
+		}
 		if v, ok := props[key]; ok {
 			return moejs.String(v), nil
 		}

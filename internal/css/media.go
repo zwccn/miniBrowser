@@ -335,32 +335,8 @@ func scanStyleBlocks(src string) ([]string, []styleBlock) {
 	return preamble, blocks
 }
 
-// ParseStylesheetWithEnv 解析样式表并按 env 过滤 @media 块；不支持的 @ 规则被忽略。
+// ParseStylesheetWithEnv 解析样式表，按 env 过滤 @media 块并展开 @layer 级联层；
+// 其他不支持的 @ 规则被忽略。
 func ParseStylesheetWithEnv(src string, env MediaEnv) []Rule {
-	src = stripComments(src)
-	_, blocks := scanStyleBlocks(src)
-	var rules []Rule
-	for _, blk := range blocks {
-		head := strings.TrimSpace(blk.head)
-		if head == "" {
-			continue
-		}
-		if strings.HasPrefix(strings.ToLower(head), "@media") {
-			cond := strings.TrimSpace(head[len("@media"):])
-			if MediaMatches(cond, env) {
-				rules = append(rules, ParseStylesheetWithEnv(blk.body, env)...)
-			}
-			continue
-		}
-		if strings.HasPrefix(head, "@") {
-			continue
-		}
-		for _, sel := range splitCommas(head) {
-			sel = strings.TrimSpace(sel)
-			if sel != "" {
-				rules = append(rules, Rule{Selector: sel, Decls: ParseDeclarations(blk.body)})
-			}
-		}
-	}
-	return rules
+	return parseStylesheetWithLayer(src, env, "", 0, newLayerState())
 }

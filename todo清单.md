@@ -3,7 +3,7 @@
 > 基线说明：Chrome 109（2023-01-11，V8 10.9）≈ ES2023 + CSS Level 3 完整 + Level 4 前 60%。
 > JS 语言层由 moejs 提供，已满足 ES2023；本清单仅记录 **Chrome 109 已有、miniBrowser 尚未实现** 的能力。
 > 评估文档：`docs/chrome109.md`（其第 4 节为早期设计稿对照，已过时）。
-> 当前代码基线：`3e5ba0b` 及后续 P7-B 批次6（P0~P6、P7-A 及 P7-B 全部 15 项已完成）。
+> 当前代码基线：P0~P6、P7-A、P7-B 全部 15 项，以及 P7-C 批次1~2（8 项）均已完成；Container Queries、`content-visibility: auto`、Shadow DOM/Custom Elements 与 SVG/音视频/WebGL2 按用户确认暂缓或单独立项。
 
 ## 工作量标记
 
@@ -56,14 +56,28 @@
 | B14 | ES Modules（`<script type="module">`）+ Import Maps | 61 / 89 | M–L | 已完成（moejs Importer 同源模块图、静态 import/export、`<script type="importmap">` 的 `imports`/`scopes` 精确与前缀映射、相对路径解析） |
 | B15 | `filter` / `backdrop-filter` / `mix-blend-mode` | 53 / 76 / 41 | L | 已完成（`grayscale`/`sepia`/`invert`/`brightness`/`contrast`/`saturate`/`opacity` 颜色矩阵滤镜应用于纯色/渐变/图片/Canvas；`mix-blend-mode` 的 `multiply`/`screen`/`overlay` 与 `isolation: isolate`；`backdrop-filter` 仅解析未做实时背景采样） |
 
-## P7-C：低频 × 大工作量 — 后置 / 暂不做
+## P7-C：低频 × 中小工作量 — 已完成 ✅
 
 | # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
 |---|------|----------------|--------|------|
-| C1 | Container Queries、`@layer`、`@property`、`lh`/`rlh`、逻辑属性 | 85–109 | L | 暂缓 |
-| C2 | `content-visibility: auto`、`overscroll-behavior`、`scrollbar-gutter`、`::-webkit-scrollbar` | 63–94 | M | 暂缓 |
-| C3 | Shadow DOM / Custom Elements / `<slot>` / `inert` | 102 | L | 暂缓 |
-| C4 | SVG 全量、MathML Core、`<video>`/`<audio>`、WebGL2、WebCodecs/WebRTC | 56–109 | XL | 暂缓 |
+| C1a | `@layer` 级联层 | 99 | M | 已完成（`@layer` 语句与块、匿名层、跨 `<style>`/`<link>` 全局层顺序、未分层覆盖、普通与 `!important` 层序反转） |
+| C1b | `@property` 自定义属性注册 | 85 | M | 已完成（`syntax` 类型校验、`inherits`、`initial-value`、`getComputedStyle().getPropertyValue('--x')` 可读计算快照） |
+| C1c | `lh` / `rlh` 单位 + 逻辑属性 | 109 / 87–89 | S–M | 已完成（`lh`/`rlh` 与 `calc()` 组合、`margin/padding/inset/border` 的 `inline/block` 映射、`inline-size`/`block-size`、`text-align: start/end`） |
+| C2a | `overscroll-behavior` | 63 | M | 已完成（`x`/`y` 与双值、滚轮触底后滚动链传播、`contain`/`none` 阻断） |
+| C2b | `scrollbar-gutter` | 94 | S–M | 已完成（`stable`、`stable both-edges`；overlay 轨道预留与反向非交互 gutter） |
+| C2c | `::-webkit-scrollbar` 外观定制 | 早期 | M | 已完成（`width`/`height`、`-track`/`-thumb` 的 `background` 与 `border-radius`；绘制与命中几何同步） |
+| C3a | `inert` 属性 | 102 | S | 已完成（沿 DOM 继承、命中测试与焦点屏蔽、滚动条命中排除） |
+
+> 已知近似：`@layer` 不涉及 `@import ... layer()`；`@property` 支持 `<color>`/`<length>`/`<length-percentage>`/`<percentage>`/`<number>`/`<integer>`/`<angle>`/`<*>` 与逗号联合语法，不做 typed 动画插值；逻辑属性仅按水平书写模式 `horizontal-tb` 映射且四边边框共用一个 `BorderWidth`/`BorderColor`；`overscroll-behavior: contain` 与 `none` 在无原生回弹的实现中等价；`scrollbar-gutter` 在 overlay 滚动条下仅体现为轨道预留，不改变布局宽度；`::-webkit-scrollbar` 不支持按钮与滚动条角部子伪元素；`inert` 不改变视觉外观（按规范不强制灰显）。
+
+## P7-C 后置 / 单独立项（用户确认）
+
+| # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
+|---|------|----------------|--------|------|
+| C1 | Container Queries（尺寸查询 + `cqw`/`ch`/`cqmin`） | 105 | L | 暂缓（需布局主干二次评估） |
+| C2 | `content-visibility: auto` | 85 | L | 暂缓（需屏幕外子树跳过布局/绘制） |
+| C3 | Shadow DOM / Custom Elements / `<slot>` | 54–102 | XL | 单独立项（全链路重构） |
+| C4 | SVG 全量、MathML Core、`<video>`/`<audio>`、WebGL2、WebCodecs/WebRTC | 56–109 | XL | 单独立项（暂不做） |
 
 ## 工程化工具（便于测试验证）
 

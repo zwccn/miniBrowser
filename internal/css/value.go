@@ -151,7 +151,7 @@ func unwrapCalc(s string) string {
 	return b.String()
 }
 
-var calcUnitOrder = []string{"px", "pt", "em", "rem", "%", "vw", "vh", ""}
+var calcUnitOrder = []string{"px", "pt", "em", "rem", "lh", "rlh", "%", "vw", "vh", ""}
 
 func termsToSlice(m map[string]float64) []CalcTerm {
 	var out []CalcTerm
@@ -332,7 +332,7 @@ func (p *calcParser) parseFactor() (map[string]float64, bool) {
 	}
 	unit := p.s[unitStart:p.pos]
 	switch unit {
-	case "", "px", "pt", "em", "rem", "vw", "vh", "%":
+	case "", "px", "pt", "em", "rem", "lh", "rlh", "vw", "vh", "%":
 	default:
 		return nil, false
 	}

@@ -35,14 +35,17 @@ var dynamicPseudoAttrs = strings.NewReplacer(
 // 供 JS 的 matches/closest 等选择器 API 与样式计算保持一致。
 func RewriteDynamicPseudo(sel string) string { return dynamicPseudoAttrs.Replace(sel) }
 
-// compiledRule 是带优先级与源码顺序的已编译规则。
+// compiledRule 是带优先级、级联层与源码顺序的已编译规则。
 type compiledRule struct {
-	sel    cascadia.Sel
-	spec   cascadia.Specificity
-	order  int
-	decls  []Declaration
-	isUA   bool
-	pseudo string // "" | "before" | "after" | "placeholder"
+	sel        cascadia.Sel
+	spec       cascadia.Specificity
+	order      int
+	decls      []Declaration
+	isUA       bool
+	pseudo     string // "" | "before" | "after" | "placeholder"
+	layer      string
+	layerOrder int
+	layered    bool
 }
 
 // compileRules 把样式表中的选择器展开 :is()/:where() 并分离伪元素后编译。
@@ -57,12 +60,15 @@ func compileRules(rules []Rule, startOrder int, isUA bool) []compiledRule {
 				continue
 			}
 			out = append(out, compiledRule{
-				sel:    compiled,
-				spec:   compiled.Specificity(),
-				order:  order,
-				decls:  r.Decls,
-				isUA:   isUA,
-				pseudo: pseudo,
+				sel:        compiled,
+				spec:       compiled.Specificity(),
+				order:      order,
+				decls:      r.Decls,
+				isUA:       isUA,
+				pseudo:     pseudo,
+				layer:      r.Layer,
+				layerOrder: r.LayerOrder,
+				layered:    r.Layer != "",
 			})
 			order++
 		}
@@ -72,10 +78,11 @@ func compileRules(rules []Rule, startOrder int, isUA bool) []compiledRule {
 
 // Engine 持有已解析的样式表，负责为整棵 DOM 树计算样式。
 type Engine struct {
-	sheetRules []compiledRule
-	fontFaces  []FontFace
-	keyframes  map[string][]Keyframe
-	mediaEnv   MediaEnv
+	sheetRules   []compiledRule
+	fontFaces    []FontFace
+	keyframes    map[string][]Keyframe
+	propertyRules map[string]PropertyRule
+	mediaEnv     MediaEnv
 }
 
 // uaStylesheet 是 HTML 5.2 表单控件的 UA 默认样式，排在所有作者样式之前。
@@ -118,9 +125,13 @@ func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) 
 	return NewEngineWithEnv(doc, loader, pageRef, DefaultMediaEnv())
 }
 
-// NewEngineWithEnv 按给定媒体环境解析样式表，支持 @media 条件规则与 @font-face。
+// NewEngineWithEnv 按给定媒体环境解析样式表，支持 @media / @layer / @font-face / @property。
 func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env MediaEnv) *Engine {
-	e := &Engine{mediaEnv: env, keyframes: make(map[string][]Keyframe)}
+	e := &Engine{
+		mediaEnv:      env,
+		keyframes:     make(map[string][]Keyframe),
+		propertyRules: make(map[string]PropertyRule),
+	}
 	order := 0
 	e.sheetRules = append(e.sheetRules, compileRules(ParseStylesheet(uaStylesheet), order, true)...)
 	order += len(e.sheetRules)
@@ -132,6 +143,8 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 			}
 		}
 	})
+	var sources []string
+	var authorRules []Rule
 	doc.Walk(func(n *dom.Node) {
 		if n.Type != dom.ElementNode {
 			return
@@ -156,15 +169,41 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 		default:
 			return
 		}
+		sources = append(sources, text)
 		e.fontFaces = append(e.fontFaces, ParseFontFaces(text)...)
 		for name, frames := range ParseKeyframes(text) {
 			e.keyframes[name] = frames
 		}
-		compiled := compileRules(ParseStylesheetWithEnv(text, env), order, false)
-		e.sheetRules = append(e.sheetRules, compiled...)
-		order += len(compiled)
+		authorRules = append(authorRules, ParseStylesheetWithEnv(text, env)...)
 	})
+	// 级联层顺序在整份文档内全局共享（跨 <style> 与 <link>）。
+	layerOrder := make(map[string]int)
+	nextLayer := 0
+	for _, r := range authorRules {
+		if r.Layer == "" {
+			continue
+		}
+		if _, ok := layerOrder[r.Layer]; !ok {
+			layerOrder[r.Layer] = nextLayer
+			nextLayer++
+		}
+	}
+	for i := range authorRules {
+		if authorRules[i].Layer != "" {
+			authorRules[i].LayerOrder = layerOrder[authorRules[i].Layer]
+		}
+	}
+	e.propertyRules = ParsePropertyMap(sources...)
+	e.sheetRules = append(e.sheetRules, compileRules(authorRules, order, false)...)
 	return e
+}
+
+// PropertyRules 返回样式表中声明的 @property 注册规则。
+func (e *Engine) PropertyRules() map[string]PropertyRule {
+	if e == nil {
+		return nil
+	}
+	return e.propertyRules
 }
 
 // FontFaces 返回样式表中声明的 @font-face 规则。
@@ -219,28 +258,58 @@ func (e *Engine) ComputeWithPseudo(doc *dom.Document, viewportW, viewportH float
 	if doc == nil || doc.Root == nil {
 		return result, pseudos
 	}
-	computeNode(doc.Root, DefaultStyle(), e.sheetRules, viewportW, viewportH, result, pseudos)
+	computeNode(doc.Root, DefaultStyle(), e.sheetRules, e.propertyRules, viewportW, viewportH, result, pseudos)
 	return result, pseudos
 }
 
-func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, out map[*dom.Node]ComputedStyle, pseudos map[*dom.Node]PseudoStyles) {
-	computeNodeVars(n, inherited, rules, vw, vh, nil, out, pseudos)
+func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, props map[string]PropertyRule, vw, vh float64, out map[*dom.Node]ComputedStyle, pseudos map[*dom.Node]PseudoStyles) {
+	computeNodeVars(n, inherited, rules, props, vw, vh, nil, out, pseudos)
 }
 
+// sortRules 按 CASCADE 顺序排列普通声明：UA -> 分层作者（按层顺序）-> 未分层作者，
+// 同级内按 specificity 与源码顺序。
 func sortRules(matched []compiledRule) {
 	sort.SliceStable(matched, func(i, j int) bool {
+		a, b := matched[i], matched[j]
 		// UA 样式先应用，作者样式后应用并始终覆盖（无论特异性）。
-		if matched[i].isUA != matched[j].isUA {
-			return matched[i].isUA
+		if a.isUA != b.isUA {
+			return a.isUA
 		}
-		if matched[i].spec != matched[j].spec {
-			return matched[i].spec.Less(matched[j].spec)
+		if a.layered != b.layered {
+			return a.layered // 分层规则先应用，未分层规则覆盖所有层
 		}
-		return matched[i].order < matched[j].order
+		if a.layered && a.layerOrder != b.layerOrder {
+			return a.layerOrder < b.layerOrder
+		}
+		if a.spec != b.spec {
+			return a.spec.Less(b.spec)
+		}
+		return a.order < b.order
 	})
 }
 
-func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, inheritedVars map[string]string, out map[*dom.Node]ComputedStyle, pseudoOut map[*dom.Node]PseudoStyles) {
+// sortRulesImportant 按 !important 声明的级联顺序排列：分层 !important 覆盖未分层，
+// 且层顺序反转（先声明的层在 !important 中优先级更高）。
+func sortRulesImportant(matched []compiledRule) {
+	sort.SliceStable(matched, func(i, j int) bool {
+		a, b := matched[i], matched[j]
+		if a.isUA != b.isUA {
+			return a.isUA
+		}
+		if a.layered != b.layered {
+			return !a.layered // 未分层先应用，分层 !important 后应用
+		}
+		if a.layered && a.layerOrder != b.layerOrder {
+			return a.layerOrder > b.layerOrder
+		}
+		if a.spec != b.spec {
+			return a.spec.Less(b.spec)
+		}
+		return a.order < b.order
+	})
+}
+
+func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule, props map[string]PropertyRule, vw, vh float64, inheritedVars map[string]string, out map[*dom.Node]ComputedStyle, pseudoOut map[*dom.Node]PseudoStyles) {
 	// 1. 只有可继承属性从父节点继承；盒模型等非继承属性取 UA 初始值。
 	style := DefaultStyle()
 	style.Color = inherited.Color
@@ -263,23 +332,42 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	style.OverflowWrap = inherited.OverflowWrap
 	style.TextShadows = inherited.TextShadows
 	style.Cursor = inherited.Cursor
+	style.Inert = inherited.Inert
 	if n.Type == dom.ElementNode {
 		applyUA(&style, n.Tag)
 		_, hidden := n.Attr["hidden"]
 		_, dialogOpen := n.Attr["open"]
+		_, inert := n.Attr["inert"]
+		if inert {
+			style.Inert = true
+		}
 		if hidden || (n.Tag == "dialog" && !dialogOpen) {
 			style.Display = "none"
 		}
 	}
 
-	ctx := ResolveCtx{FontSize: style.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
-	vars := make(map[string]string, len(inheritedVars))
+	ctx := ResolveCtx{
+		FontSize: style.FontSize, RootFontSize: 16,
+		LineHeight: style.FontSize * style.LineHeight, RootLineHeight: 16 * 1.2,
+		ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh,
+	}
+	vars := make(map[string]string, len(inheritedVars)+len(props))
 	for k, v := range inheritedVars {
+		// @property inherits: false 的自定义属性不向子节点继承。
+		if p, ok := props[k]; ok && !p.Inherits {
+			continue
+		}
 		vars[k] = v
+	}
+	for name, p := range props {
+		if _, ok := vars[name]; !ok && p.InitialValue != "" {
+			vars[name] = p.InitialValue
+		}
 	}
 
 	// 2. 样式表规则，按 specificity 与源码顺序稳定排序；!important 最后覆盖。
-	var matched, beforeRules, afterRules, placeholderRules []compiledRule
+	var matched, beforeRules, afterRules, placeholderRules, scrollbarRules []compiledRule
+	var importantMatched, importantPlaceholder, importantScrollbar []compiledRule
 	if n.Type == dom.ElementNode && n.HTMLNode() != nil {
 		for _, r := range rules {
 			if !r.sel.Match(n.HTMLNode()) {
@@ -293,32 +381,50 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 			case "placeholder":
 				placeholderRules = append(placeholderRules, r)
 			default:
-				matched = append(matched, r)
+				if strings.HasPrefix(r.pseudo, "webkit-scrollbar") {
+					scrollbarRules = append(scrollbarRules, r)
+				} else {
+					matched = append(matched, r)
+				}
 			}
 		}
 		sortRules(matched)
 		sortRules(beforeRules)
 		sortRules(afterRules)
 		sortRules(placeholderRules)
+		sortRules(scrollbarRules)
+		importantMatched = append([]compiledRule(nil), matched...)
+		sortRulesImportant(importantMatched)
+		importantPlaceholder = append([]compiledRule(nil), placeholderRules...)
+		sortRulesImportant(importantPlaceholder)
+		importantScrollbar = append([]compiledRule(nil), scrollbarRules...)
+		sortRulesImportant(importantScrollbar)
 		for _, r := range matched {
-			applyDecls(&style, &ctx, vars, normalDecls(r.decls))
+			applyDecls(&style, &ctx, vars, props, normalDecls(r.decls))
 		}
 	}
 
-	// 3. 内联 style 覆盖普通样式表规则；!important 规则优先于普通内联。
+	// 3. 内联 style 覆盖普通样式表规则；!important 中分层规则优先于内联。
 	var inlineDecls []Declaration
 	if n.Type == dom.ElementNode {
 		if raw := n.AttrValue("style"); raw != "" {
 			inlineDecls = ParseDeclarations(raw)
-			applyDecls(&style, &ctx, vars, normalDecls(inlineDecls))
+			applyDecls(&style, &ctx, vars, props, normalDecls(inlineDecls))
 		}
 	}
 	if n.Type == dom.ElementNode && n.HTMLNode() != nil {
-		for _, r := range matched {
-			applyDecls(&style, &ctx, vars, importantDecls(r.decls))
+		for _, r := range importantMatched {
+			if !r.layered {
+				applyDecls(&style, &ctx, vars, props, importantDecls(r.decls))
+			}
 		}
 		if len(inlineDecls) > 0 {
-			applyDecls(&style, &ctx, vars, importantDecls(inlineDecls))
+			applyDecls(&style, &ctx, vars, props, importantDecls(inlineDecls))
+		}
+		for _, r := range importantMatched {
+			if r.layered {
+				applyDecls(&style, &ctx, vars, props, importantDecls(r.decls))
+			}
 		}
 	}
 
@@ -330,14 +436,14 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	// 4. 伪元素与 ::placeholder 样式（继承宿主的最终可继承属性）。
 	if n.Type == dom.ElementNode && n.HTMLNode() != nil && pseudoOut != nil {
 		if len(beforeRules) > 0 {
-			if ps := computePseudoStyle(style, vars, beforeRules, vw, vh, n, "before"); ps != nil {
+			if ps := computePseudoStyle(style, vars, props, beforeRules, vw, vh, n, "before"); ps != nil {
 				p := pseudoOut[n]
 				p.Before = ps
 				pseudoOut[n] = p
 			}
 		}
 		if len(afterRules) > 0 {
-			if ps := computePseudoStyle(style, vars, afterRules, vw, vh, n, "after"); ps != nil {
+			if ps := computePseudoStyle(style, vars, props, afterRules, vw, vh, n, "after"); ps != nil {
 				p := pseudoOut[n]
 				p.After = ps
 				pseudoOut[n] = p
@@ -345,21 +451,27 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 		}
 		if len(placeholderRules) > 0 && placeholderColorDeclared(placeholderRules) {
 			ps := inheritForPseudo(style)
-			pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+			pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16,
+				LineHeight: ps.FontSize * ps.LineHeight, RootLineHeight: 16 * 1.2,
+				ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
 			for _, r := range placeholderRules {
-				applyDecls(&ps, &pctx, cloneVars(vars), normalDecls(r.decls))
+				applyDecls(&ps, &pctx, cloneVars(vars), props, normalDecls(r.decls))
 			}
-			for _, r := range placeholderRules {
-				applyDecls(&ps, &pctx, cloneVars(vars), importantDecls(r.decls))
+			for _, r := range importantPlaceholder {
+				applyDecls(&ps, &pctx, cloneVars(vars), props, importantDecls(r.decls))
 			}
 			style.PlaceholderColor = ps.Color
 			style.HasPlaceholderColor = true
 		}
 	}
 
+	if len(scrollbarRules) > 0 {
+		applyScrollbarPseudoStyles(&style, scrollbarRules, importantScrollbar, vars, props, vw, vh)
+	}
+	style.CustomProps = cloneVars(vars)
 	out[n] = style
 	for _, c := range n.Children {
-		computeNodeVars(c, style, rules, vw, vh, vars, out, pseudoOut)
+		computeNodeVars(c, style, rules, props, vw, vh, vars, out, pseudoOut)
 	}
 }
 
@@ -371,14 +483,18 @@ func cloneVars(vars map[string]string) map[string]string {
 	return out
 }
 
-func computePseudoStyle(host ComputedStyle, vars map[string]string, rules []compiledRule, vw, vh float64, n *dom.Node, kind string) *ComputedStyle {
+func computePseudoStyle(host ComputedStyle, vars map[string]string, props map[string]PropertyRule, rules []compiledRule, vw, vh float64, n *dom.Node, kind string) *ComputedStyle {
 	ps := inheritForPseudo(host)
-	pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+	pctx := ResolveCtx{FontSize: ps.FontSize, RootFontSize: 16,
+		LineHeight: ps.FontSize * ps.LineHeight, RootLineHeight: 16 * 1.2,
+		ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+	importantRules := append([]compiledRule(nil), rules...)
+	sortRulesImportant(importantRules)
 	for _, r := range rules {
-		applyDecls(&ps, &pctx, cloneVars(vars), normalDecls(r.decls))
+		applyDecls(&ps, &pctx, cloneVars(vars), props, normalDecls(r.decls))
 	}
-	for _, r := range rules {
-		applyDecls(&ps, &pctx, cloneVars(vars), importantDecls(r.decls))
+	for _, r := range importantRules {
+		applyDecls(&ps, &pctx, cloneVars(vars), props, importantDecls(r.decls))
 	}
 	if ps.Display == "none" || ps.Visibility == "hidden" {
 		return nil
@@ -421,11 +537,18 @@ func placeholderColorDeclared(rules []compiledRule) bool {
 	return false
 }
 
-// applyDecls 先收集自定义属性，再对其余声明展开 var() 并应用。
-func applyDecls(s *ComputedStyle, ctx *ResolveCtx, vars map[string]string, decls []Declaration) {
+// applyDecls 先收集自定义属性（按 @property 校验类型），再对其余声明展开 var() 并应用。
+func applyDecls(s *ComputedStyle, ctx *ResolveCtx, vars map[string]string, props map[string]PropertyRule, decls []Declaration) {
 	for _, d := range decls {
 		if strings.HasPrefix(d.Property, "--") {
-			vars[d.Property] = strings.TrimSpace(d.Value)
+			val := ResolveVars(strings.TrimSpace(d.Value), vars)
+			if p, ok := props[d.Property]; ok && !p.Valid(val) {
+				if p.InitialValue == "" {
+					continue
+				}
+				val = p.InitialValue
+			}
+			vars[d.Property] = val
 		}
 	}
 	resolved := make([]Declaration, 0, len(decls))
@@ -444,6 +567,11 @@ func applyDecls(s *ComputedStyle, ctx *ResolveCtx, vars map[string]string, decls
 			}
 			break
 		}
+	}
+	// lh 单位以当前元素计算后的字号与行高为基准。
+	ctx.LineHeight = ctx.FontSize * s.LineHeight
+	if ctx.RootLineHeight <= 0 {
+		ctx.RootLineHeight = 16 * 1.2
 	}
 }
 
@@ -595,6 +723,69 @@ func applyUA(s *ComputedStyle, tag string) {
 	case "body":
 		s.Margin = Edges{Px(8), Px(8), Px(8), Px(8)}
 	}
+}
+
+// applyScrollbarPseudoStyles 应用 ::-webkit-scrollbar / -track / -thumb 外观声明。
+func applyScrollbarPseudoStyles(style *ComputedStyle, normal, important []compiledRule, vars map[string]string, props map[string]PropertyRule, vw, vh float64) {
+	for _, kind := range []string{"webkit-scrollbar", "webkit-scrollbar-track", "webkit-scrollbar-thumb"} {
+		var nr, ir []compiledRule
+		for _, r := range normal {
+			if r.pseudo == kind {
+				nr = append(nr, r)
+			}
+		}
+		for _, r := range important {
+			if r.pseudo == kind {
+				ir = append(ir, r)
+			}
+		}
+		if len(nr) == 0 && len(ir) == 0 {
+			continue
+		}
+		sb := DefaultStyle()
+		ctx := ResolveCtx{
+			FontSize: style.FontSize, RootFontSize: 16,
+			LineHeight: style.FontSize * style.LineHeight, RootLineHeight: 16 * 1.2,
+			ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh,
+		}
+		for _, r := range nr {
+			applyDecls(&sb, &ctx, cloneVars(vars), props, normalDecls(r.decls))
+		}
+		for _, r := range ir {
+			applyDecls(&sb, &ctx, cloneVars(vars), props, importantDecls(r.decls))
+		}
+		switch kind {
+		case "webkit-scrollbar":
+			w := sb.Width.Resolve(ctx)
+			if w <= 0 {
+				w = sb.Height.Resolve(ctx)
+			}
+			if w > 0 && w <= 64 {
+				style.ScrollbarWidth = w
+			}
+		case "webkit-scrollbar-track":
+			style.ScrollbarTrackColor = sb.BackgroundColor
+			style.HasScrollbarTrackColor = hasBackgroundDecl(nr, ir)
+			style.ScrollbarTrackRadius = sb.BorderRadius
+		case "webkit-scrollbar-thumb":
+			style.ScrollbarThumbColor = sb.BackgroundColor
+			style.HasScrollbarThumbColor = hasBackgroundDecl(nr, ir)
+			style.ScrollbarThumbRadius = sb.BorderRadius
+		}
+	}
+}
+
+func hasBackgroundDecl(rules ...[]compiledRule) bool {
+	for _, group := range rules {
+		for _, r := range group {
+			for _, d := range r.decls {
+				if d.Property == "background" || d.Property == "background-color" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // hiddenInClosedDetails 判断节点是否位于未展开 <details> 的隐藏内容中。

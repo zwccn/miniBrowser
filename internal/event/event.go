@@ -228,7 +228,7 @@ func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY
 	if b == nil {
 		return nil
 	}
-	if b.Style.Visibility == "hidden" {
+	if b.Style.Visibility == "hidden" || b.Style.Inert {
 		return nil
 	}
 	// 命中范围扩展到 padding + border，与表单控件可点击区域一致。
@@ -399,6 +399,9 @@ func (d *Dispatcher) SetFocus(n *dom.Node) bool {
 	if n == d.Focus {
 		return false
 	}
+	if n != nil && d.isInert(n) {
+		return false
+	}
 	old, next := d.Focus, n
 	d.Focus = next
 	changed := d.setAttrState(old, css.FocusAttr, false)
@@ -418,6 +421,16 @@ func (d *Dispatcher) SetFocus(n *dom.Node) bool {
 		d.Dispatch(&Event{Type: "focus", Target: next})
 	}
 	return changed
+}
+
+// isInert 判断节点或其任一祖先是否处于 inert 状态。
+func (d *Dispatcher) isInert(n *dom.Node) bool {
+	for cur := n; cur != nil; cur = cur.Parent {
+		if b := d.boxByNode[cur]; b != nil && b.Style.Inert {
+			return true
+		}
+	}
+	return false
 }
 
 // HandlePointerMove 处理鼠标移动，更新 hover 并派发 mousemove。
@@ -561,16 +574,24 @@ func (d *Dispatcher) ScrollRange(n *dom.Node) (maxX, maxY float64) {
 	return math.Max(0, b.ContentW-b.ClientW), math.Max(0, b.ContentH-b.ClientH)
 }
 
-// NearestScrollable 返回从 n 向上最近的可滚动祖先（含文档根）。
+// NearestScrollable 返回从 n 向上最近的可滚动祖先（含文档根回退）。
 func (d *Dispatcher) NearestScrollable(n *dom.Node) *dom.Node {
-	for cur := n; cur != nil; cur = cur.Parent {
-		if b := d.boxByNode[cur]; b != nil && b.Scrollable {
-			return cur
-		}
+	if s := d.nextScrollable(n); s != nil {
+		return s
 	}
 	if d.Doc != nil && d.Doc.Root != nil {
 		if b := d.boxByNode[d.Doc.Root]; b != nil && b.Scrollable {
 			return d.Doc.Root
+		}
+	}
+	return nil
+}
+
+// nextScrollable 从 n 自身开始向上查找最近的可滚动容器。
+func (d *Dispatcher) nextScrollable(n *dom.Node) *dom.Node {
+	for cur := n; cur != nil; cur = cur.Parent {
+		if b := d.boxByNode[cur]; b != nil && b.Scrollable {
+			return cur
 		}
 	}
 	return nil
@@ -787,7 +808,27 @@ func (d *Dispatcher) HandleWheel(x, y, deltaX, deltaY float64, mode int, mods Mo
 		}
 		px, py = deltaX*page, deltaY*page
 	}
-	return d.ScrollByNode(scroller, px, py)
+	// CSS Overscroll Behavior Module Level 1：滚动到边界后按 overflow 链向上传播，
+	// 除非当前容器的 overscroll-behavior 为 contain / none（阻止滚动链）。
+	remX, remY := px, py
+	consumed := false
+	for cur := scroller; cur != nil && (remX != 0 || remY != 0); cur = d.nextScrollable(cur.Parent) {
+		beforeX, beforeY := cur.ScrollX, cur.ScrollY
+		if d.ScrollByNode(cur, remX, remY) {
+			consumed = true
+		}
+		remX -= cur.ScrollX - beforeX
+		remY -= cur.ScrollY - beforeY
+		if sb := d.boxByNode[cur]; sb != nil {
+			if sb.Style.OverscrollBehaviorY != "auto" {
+				remY = 0
+			}
+			if sb.Style.OverscrollBehaviorX != "auto" {
+				remX = 0
+			}
+		}
+	}
+	return consumed
 }
 
 // HandleScrollKey 处理方向键/翻页键/Home/End/Space 的默认文档滚动。

@@ -12,16 +12,22 @@ type PseudoStyles struct {
 	After  *ComputedStyle
 }
 
-// splitPseudoSelector 从选择器末尾分离伪元素，返回基础选择器与伪元素名（before/after/placeholder）。
+// splitPseudoSelector 从选择器末尾分离伪元素，返回基础选择器与伪元素名
+// （before/after/placeholder/webkit-scrollbar/webkit-scrollbar-track/webkit-scrollbar-thumb）。
 func splitPseudoSelector(sel string) (base, pseudo string) {
 	low := strings.ToLower(strings.TrimSpace(sel))
-	for _, name := range []string{"::before", "::after", "::placeholder", ":before", ":after", ":placeholder"} {
+	for _, name := range []string{
+		"::-webkit-scrollbar-thumb", "::-webkit-scrollbar-track", "::-webkit-scrollbar",
+		"::before", "::after", "::placeholder",
+		":before", ":after", ":placeholder",
+	} {
 		if strings.HasSuffix(low, name) {
 			b := strings.TrimSpace(sel[:len(sel)-len(name)])
 			p := strings.TrimPrefix(name, "::")
 			if p == name {
 				p = strings.TrimPrefix(name, ":")
 			}
+			p = strings.TrimPrefix(p, "-") // ::-webkit-scrollbar -> webkit-scrollbar
 			return b, p
 		}
 	}
