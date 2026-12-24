@@ -58,9 +58,9 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 ## 构建与运行
 
 ```bash
-# Windows 无控制台窗口构建（双击 build.bat 或执行下面命令）
-CGO_ENABLED=0 go build -ldflags="-H windowsgui" -o gobrowser.exe .
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-H windowsgui" -o gobrowser_amd64.exe .
+# Windows 无控制台窗口构建（双击 build.bat 或执行下面命令；-s -w 剥离符号与 DWARF，体积约 37 MiB -> 26 MiB）
+CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o gobrowser.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o gobrowser_amd64.exe .
 
 ./gobrowser.exe                     # 窗口模式，内置 hello 页面（含 JS 脚本）
 ./gobrowser.exe -log run.log        # 无控制台时把日志写入文件，便于排错

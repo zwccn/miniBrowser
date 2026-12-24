@@ -11,7 +11,7 @@ if not defined GO (
   echo Go 1.27+ not found; please add go.exe to PATH.
   exit /b 1
 )
-"%GO%" build -ldflags="-H windowsgui" -o gobrowser.exe .
+"%GO%" build -ldflags="-s -w -H windowsgui" -o gobrowser.exe .
 if errorlevel 1 exit /b 1
-echo OK: gobrowser.exe built (GUI subsystem, no console window).
+echo OK: gobrowser.exe built (GUI subsystem, no console window, symbols stripped).
 endlocal
