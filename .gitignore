@@ -8,7 +8,9 @@
 # 离屏渲染验证图
 *.png
 !sample.png
+!testdata/golden/*.png
 
 # 临时文件
 _*
 *.tmp
+*.log

@@ -73,6 +73,7 @@ type Box struct {
 	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
 	Placeholder  bool        // ControlText 为 ::placeholder 提示文本
 	PaintOrder   int         // 文档序，供 paint 在同 z-index 时稳定排序
+	Pseudo       string      // "before" | "after" | ""（合成伪元素盒，编号位于真实子节点之后）
 	StackZ       int         // 所属 stacking context 的 z-index（简化模型）
 	StaticX      float64     // 静态流位置（absolute 的 auto 偏移回退）
 	StaticY      float64
@@ -207,6 +208,7 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 					Display:    ps.Before.Display,
 					Text:       ps.Before.PseudoContent,
 					PaintOrder: s.paintOrder + 1,
+					Pseudo:     "before",
 					StackZ:     z,
 				}
 				s.paintOrder++
@@ -219,6 +221,7 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 					Display:    ps.After.Display,
 					Text:       ps.After.PseudoContent,
 					PaintOrder: s.paintOrder + 1,
+					Pseudo:     "after",
 					StackZ:     z,
 				}
 				s.paintOrder++

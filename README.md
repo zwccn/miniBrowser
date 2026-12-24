@@ -58,7 +58,23 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 ## JS 交互与脏标记
 
 - `document.title` / `body` / `head` / `documentElement` / `scrollingElement`、`getElementById` / `querySelector` / `querySelectorAll` / `createElement` / `createTextNode`；元素 `id` / `tagName` / `className` / `classList` / `innerHTML` / `textContent` / `children` / `parentNode` / `style.*` / `setAttribute` / `getAttribute` / `removeAttribute` / `appendChild` / `removeChild` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `click`，表单 `value` / `checked` / `disabled` / `type` / `name` / `placeholder`、`form.submit()` / `form.reset()`、`window.setTimeout` / `clearTimeout` / `setInterval` / `clearInterval`、`window.requestAnimationFrame` / `cancelAnimationFrame`、`<details>` / `<dialog>` 的 `open` 与 `show()` / `showModal()` / `close()`、`<template>.content.innerHTML`、`<canvas>.width` / `height` / `getContext('2d')`、元素 `scrollTop` / `scrollLeft` / `scrollWidth` / `scrollHeight` / `clientWidth` / `clientHeight` / `scrollIntoView()` / `getBoundingClientRect()`、`window.innerWidth` / `innerHeight` / `scrollX` / `scrollY` / `scrollTo` / `scrollBy`、`location` / `history`、`window.addEventListener`（`load` / `DOMContentLoaded` / `hashchange` / `scroll` / `resize`）、`getComputedStyle()`（含 `getPropertyValue`）、`firstChild` / `lastChild` / `nextSibling` / `previousSibling` / `childNodes` / `dataset` / `offsetWidth` / `offsetHeight` / `insertBefore` / `replaceChild` / `cloneNode` / `remove` / `matches` / `closest` / `getElementsByTagName` / `getElementsByClassName`、`new Event(type, options)` / `dispatchEvent` / `addEventListener` 捕获阶段与 `options.once`，以及 `window` / `console.log` 已桥接，语言基线为 ECMAScript 2022（ES13）。
-- DOM 变更后同步更新 `htmlNode` 树（保证 cascadia 选择器仍有效）并递增 `Document.Revision`，触发 `OnDirty`；渲染层在下一帧 `OnDraw` 执行重排重绘，避免整树立即重算。
+- DOM 变更后同步更新 `htmlNode` 树（保证 cascadia 选择器仍有效），递增 `Document.Revision`、记录变更目标节点 `DirtyRoots` 并触发 `OnDirty`；渲染层在下一帧 `OnDraw` 执行分层增量重排重绘。
+
+## 节点级增量重排
+
+脏标记从「整树重排」升级为分层增量管线（`incremental.go` + `internal/css/delta.go` + `internal/layout/incremental.go`），按变更影响级别逐级处理，结果与全量管线**像素级等价**：
+
+| 级别 | 触发条件 | 处理 |
+|---|---|---|
+| L1 增量样式级联 | DOM 变更目标节点 | `ComputeDelta` 只重算脏节点子树样式（继承 + CSS 变量从父样式出发，与整树级联严格等价），其余复用缓存 |
+| L2 视觉属性变更 | 仅颜色/背景/阴影/transform/opacity 等纯绘制字段变化 | 跳过 Layout，仅刷新 `Box.Style` 后重绘 |
+| L3 子树局部重排 | 变更落在「显式 height + `overflow != visible`」的隔离边界内，且子树无 absolute/fixed/sticky | `LayoutSubtree` 只重排该边界子树并复现 `buildBox` 编号顺序，其余 Box 复用 |
+| 全量降级 | 视口/样式表变化、`:has()`/兄弟/结构选择器、动画改写样式、变更越出隔离边界 | 全量 CSS + Layout，保证正确性 |
+
+- 隔离边界的选取与样式失效集合由 `layout.Analyze` / `css.CollectInvalidated` 判定；`PaintOrder` 按 `buildBox` 先序（真实子节点先于合成伪元素、同节点拆分文本盒共享编号）重排，保持绘制顺序稳定。
+- 200 段落页面基准（`BenchmarkIncrementalPipeline`）：全量 ~35.6ms/帧 → 视觉-only ~0.88ms（**40×**）、子树局部重排 ~1.13ms（**31×**）。
+- 等价性由 `incremental_test.go`（7 类变更 + 视口变化，逐像素比对）、`internal/css/delta_test.go`、`internal/layout/incremental_test.go` 锁定。
+
 - 内联与外链 `<script>` 在页面加载后按文档顺序由 moejs 执行一次；`setTimeout` / `setInterval` 由宿主 `OnUpdate` 驱动，离屏模式可用 `-virtual-time` 推进虚拟时钟。
 
 ## 构建与运行
@@ -113,5 +129,23 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" 
 ## 测试
 
 ```bash
-CGO_ENABLED=0 go test -v ./...
+CGO_ENABLED=0 go test -v ./...                      # 全量单元测试（含 dom / event 与增量等价性）
+CGO_ENABLED=0 go test -run '^$' -bench Benchmark .  # 管线各阶段 + 增量管线性能基准
 ```
+
+### 黄金图回归
+
+7 个代表性 demo 的离屏渲染结果与 `testdata/golden/*.png` 基线逐像素比对（允许单通道 ≤2、差异像素 ≤0.05% 的抗锯齿容差），默认跳过以免拖慢常规测试：
+
+```bash
+GOLDEN_UPDATE=1 CGO_ENABLED=0 go test -run TestGoldenImages -count=1 .  # 重生成基线（改动渲染后）
+GOLDEN_CHECK=1  CGO_ENABLED=0 go test -run TestGoldenImages -count=1 .  # 回归比对
+```
+
+### CI
+
+`.github/workflows/ci.yml` 在每次 push / PR 到 `main` 时执行零 CGO 全量测试，以及 windows/386、windows/amd64 交叉编译。
+
+## 许可
+
+MIT License，见 `LICENSE`。

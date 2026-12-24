@@ -50,7 +50,7 @@ func (d *Document) SetTitle(title string) {
 		return
 	}
 	setTextChildren(titleEl, title)
-	d.MarkDirty()
+	d.MarkDirtyAt(titleEl)
 }
 
 // SetTextContent 替换元素的所有子节点为单个文本节点，同步 htmlNode 树并标记脏。
@@ -67,7 +67,7 @@ func (d *Document) SetTextContent(n *Node, text string) {
 		Type: "characterData", Target: n, OldValue: old, HasOldValue: true,
 		Added: added, Removed: removed,
 	})
-	d.MarkDirty()
+	d.MarkDirtyAt(n)
 }
 
 // SetInnerHTML 用 HTML 片段替换元素内容，同步 htmlNode 树并标记脏。
@@ -101,7 +101,7 @@ func (d *Document) SetInnerHTML(n *Node, src string) error {
 		Type: "childList", Target: n,
 		Added: append([]*Node(nil), n.Children...), Removed: removed,
 	})
-	d.MarkDirty()
+	d.MarkDirtyAt(n)
 	return nil
 }
 
@@ -126,7 +126,7 @@ func (d *Document) SetAttribute(n *Node, key, value string) {
 						OldValue: old, HasOldValue: existed,
 					})
 				}
-				d.MarkDirty()
+				d.MarkDirtyAt(n)
 				return
 			}
 		}
@@ -138,7 +138,7 @@ func (d *Document) SetAttribute(n *Node, key, value string) {
 			OldValue: old, HasOldValue: existed,
 		})
 	}
-	d.MarkDirty()
+	d.MarkDirtyAt(n)
 }
 
 // InnerHTML 返回元素内部 HTML 的近似表示（用于调试与 innerHTML 读取）。
@@ -226,8 +226,8 @@ func (d *Document) AppendChild(parent, child *Node) error {
 	if parent == nil || child == nil || parent.Type != ElementNode {
 		return errors.New("appendChild: parent 必须是元素节点")
 	}
-	if child == parent || isAncestor(child, parent) {
-		return errors.New("appendChild: 不能把节点追加到自身或后代")
+	if child == parent || isAncestor(parent, child) {
+		return errors.New("appendChild: 不能把祖先节点追加到自身后代下")
 	}
 	if child.Parent != nil {
 		d.RemoveChild(child.Parent, child)
@@ -238,7 +238,7 @@ func (d *Document) AppendChild(parent, child *Node) error {
 		parent.htmlNode.AppendChild(child.htmlNode)
 	}
 	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Added: []*Node{child}})
-	d.MarkDirty()
+	d.MarkDirtyAt(parent)
 	return nil
 }
 
@@ -253,8 +253,8 @@ func (d *Document) InsertBefore(parent, child, ref *Node) error {
 	if ref == nil {
 		return d.AppendChild(parent, child)
 	}
-	if child == parent || isAncestor(child, parent) {
-		return errors.New("insertBefore: 不能插入自身或祖先")
+	if child == parent || isAncestor(parent, child) {
+		return errors.New("insertBefore: 不能把祖先节点插入到自身后代下")
 	}
 	if child.Parent != nil {
 		d.RemoveChild(child.Parent, child)
@@ -277,7 +277,7 @@ func (d *Document) InsertBefore(parent, child, ref *Node) error {
 		parent.htmlNode.InsertBefore(child.htmlNode, htmlNodeAt(parent, idx))
 	}
 	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Added: []*Node{child}})
-	d.MarkDirty()
+	d.MarkDirtyAt(parent)
 	return nil
 }
 
@@ -308,8 +308,8 @@ func (d *Document) ReplaceChild(parent, newChild, oldChild *Node) (*Node, error)
 	if parent == nil || newChild == nil || oldChild == nil || oldChild.Parent != parent {
 		return nil, errors.New("replaceChild: 非法节点参数")
 	}
-	if newChild == parent || isAncestor(newChild, parent) {
-		return nil, errors.New("replaceChild: 不能插入自身或祖先")
+	if newChild == parent || isAncestor(parent, newChild) {
+		return nil, errors.New("replaceChild: 不能把祖先节点插入到自身后代下")
 	}
 	d.muteMutations = true
 	err := d.InsertBefore(parent, newChild, oldChild)
@@ -343,7 +343,7 @@ func (d *Document) RemoveChild(parent, child *Node) {
 		parent.htmlNode.RemoveChild(child.htmlNode)
 	}
 	d.recordMutation(MutationRecord{Type: "childList", Target: parent, Removed: []*Node{child}})
-	d.MarkDirty()
+	d.MarkDirtyAt(parent)
 }
 
 func isAncestor(n, target *Node) bool {
@@ -377,7 +377,7 @@ func (d *Document) RemoveAttribute(n *Node, key string) {
 			OldValue: old, HasOldValue: true,
 		})
 	}
-	d.MarkDirty()
+	d.MarkDirtyAt(n)
 }
 
 // Body 返回 <body> 元素。

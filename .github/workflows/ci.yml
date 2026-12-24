@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test (zero CGO)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+
+      - name: Build windows/386 (zero CGO)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: "386"
+        run: go build -o gobrowser_386.exe .
+
+      - name: Build windows/amd64 (zero CGO)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: go build -o gobrowser_amd64.exe .

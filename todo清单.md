@@ -84,6 +84,10 @@
 | 工具 | 状态 | 说明 |
 |---|---|---|
 | 窗口模式地址栏 | 已完成 ✅ | 顶部 44px 地址栏：`Ctrl+L` 聚焦、文本编辑、后退/前进/刷新/前往按钮；支持 `http(s)://`、`file://`、本地绝对/相对路径（目录自动补 `index.html`）、裸域名自动补 `https://`，加载失败在地址栏红色提示；离屏 `-png` 模式不显示，不影响黄金图回归 |
+| GitHub Actions CI | 已完成 ✅ | `.github/workflows/ci.yml`：push/PR 触发零 CGO 全量 `go test -count=1 ./...` + windows/386、windows/amd64 交叉编译 |
+| 黄金图回归 | 已完成 ✅ | `golden_test.go` + `testdata/golden/*.png`（7 用例）：`GOLDEN_CHECK=1` 逐像素比对，`GOLDEN_UPDATE=1` 重生成基线 |
+| 单元测试补齐 | 已完成 ✅ | `internal/dom`、`internal/event` 补单测；顺带修复 `AppendChild`/`InsertBefore`/`ReplaceChild` 环检测方向反转的 bug；`TestHitTestTransform` 验证 transform 逆 CTM 命中测试（该能力实际已实现，`整体设计.md` §5.3 旧说明已过时） |
+| 节点级增量重排 | 已完成 ✅ | `incremental.go` + `internal/css/delta.go` + `internal/layout/incremental.go`：DOM `DirtyRoots` 追踪、L1 增量样式级联、L2 视觉属性跳过 Layout、L3 隔离边界子树局部重排、其余全量降级；`incremental_test.go` 7 类变更逐像素等价，200 段落基准视觉-only 40×/子树 31× 加速 |
 
 ## 明确不做（Chrome 109 本身不支持，或超出轻量内嵌渲染器定位）
 

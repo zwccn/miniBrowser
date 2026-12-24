@@ -83,6 +83,9 @@ type Engine struct {
 	keyframes    map[string][]Keyframe
 	propertyRules map[string]PropertyRule
 	mediaEnv     MediaEnv
+	// relational 表示样式表含跨节点依赖的选择器（:has / 兄弟组合符 / 结构伪类），
+	// 此时单个节点的变更可能影响兄弟或祖先的样式，增量级联需保守退化为全量。
+	relational bool
 }
 
 // uaStylesheet 是 HTML 5.2 表单控件的 UA 默认样式，排在所有作者样式之前。
@@ -194,6 +197,12 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 		}
 	}
 	e.propertyRules = ParsePropertyMap(sources...)
+	for _, r := range authorRules {
+		if hasRelationalSelector(r.Selector) {
+			e.relational = true
+			break
+		}
+	}
 	e.sheetRules = append(e.sheetRules, compileRules(authorRules, order, false)...)
 	return e
 }

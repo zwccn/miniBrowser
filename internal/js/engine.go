@@ -294,7 +294,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 					e.doc.SetTextContent(n, args[0].String())
 				} else {
 					n.Text = args[0].String()
-					e.doc.MarkDirty()
+					e.doc.MarkDirtyAt(n)
 				}
 			}
 			return moejs.Undefined(), nil
@@ -323,7 +323,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 			func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 				if len(args) > 0 {
 					n.Text = args[0].String()
-					e.doc.MarkDirty()
+					e.doc.MarkDirtyAt(n)
 				}
 				return moejs.Undefined(), nil
 			})
@@ -486,7 +486,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 						v = 0
 					}
 					n.ScrollY = v
-					e.doc.MarkDirty()
+					e.doc.MarkDirtyAt(n)
 				}
 			}
 			return moejs.Undefined(), nil
@@ -505,7 +505,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 						v = 0
 					}
 					n.ScrollX = v
-					e.doc.MarkDirty()
+					e.doc.MarkDirtyAt(n)
 				}
 			}
 			return moejs.Undefined(), nil

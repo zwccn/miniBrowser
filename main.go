@@ -97,6 +97,7 @@ type pageState struct {
 	baseRef     string
 	animator    *css.Animator
 	pageStart   time.Time
+	pipe        *incrementalPipeline // 增量样式/布局管线（复用缓存）
 }
 
 func main() {
@@ -295,6 +296,21 @@ func main() {
 		initBox := (&layout.Engine{Measurer: fonts, Images: assets, PseudoStyles: initPseudos}).Layout(doc, initStyles, float64(winW), float64(winH))
 		s.disp.Viewport = &vp
 		s.disp.SetBoxTree(initBox)
+		// 播种增量管线：复用已编译样式表与首帧样式/布局缓存。
+		s.pipe = &incrementalPipeline{
+			doc:        doc,
+			loader:     ld,
+			baseRef:    baseRef,
+			Measurer:   fonts,
+			Images:     assets,
+			cssEngine:  cssEngine,
+			styleSig:   styleSignature(doc),
+			prevStyles: initStyles,
+			prevPseudo: initPseudos,
+			prevBox:    initBox,
+			prevW:      winW,
+			prevH:      winH,
+		}
 
 		s.disp.OnScroll = func(*dom.Node) {
 			dirty = true
@@ -386,23 +402,23 @@ func main() {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
 		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
 		cur.disp.SyncValidity()
-		styles, pseudos := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithPseudo(cur.doc, float64(w), float64(h))
-		if cur.animator != nil {
+		fr := cur.pipe.Frame(w, h, env, func(styles map[*dom.Node]css.ComputedStyle) bool {
+			if cur.animator == nil {
+				return false
+			}
 			now := 0.0
 			if !cur.pageStart.IsZero() {
 				now = time.Since(cur.pageStart).Seconds()
 			}
-			cur.animator.Apply(cur.doc, styles, now)
-		}
+			return cur.animator.Apply(cur.doc, styles, now)
+		})
 		cur.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
-			st, ok := styles[n]
+			st, ok := fr.Styles[n]
 			return st, ok
 		})
-		lay := &layout.Engine{Measurer: fonts, Images: cur.assets, PseudoStyles: pseudos}
-		boxTree := lay.Layout(cur.doc, styles, float64(w), float64(h))
 		cur.disp.Viewport = &vp
-		cur.disp.SetBoxTree(boxTree)
-		cmds := paint.Build(boxTree, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
+		cur.disp.SetBoxTree(fr.Box)
+		cmds := paint.Build(fr.Box, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
 		if pop, ok := cur.disp.SelectPopup(); ok {
 			cmds = append(cmds, paint.Command{
 				Kind: paint.CmdSelectPopup,
@@ -414,13 +430,14 @@ func main() {
 		return cmds
 	}
 	var pageCmds []paint.Command
-	rebuild := func(w, h int) {
+	rebuild := func(w, h int) []paint.Command {
 		pageCmds = pipeline(w, h)
 		dirty = false
 		// 布局已就绪，投递 ResizeObserver / IntersectionObserver / MutationObserver 回调。
 		if cur != nil {
 			cur.engine.FlushObservers()
 		}
+		return pageCmds
 	}
 	refreshCommands := func(winWidth, totalH int) {
 		cmds := make([]paint.Command, len(pageCmds))
@@ -459,7 +476,8 @@ func main() {
 		} else {
 			rebuild(winW, winH)
 		}
-		img := surface.RenderToImage(pipeline(winW, winH), winW, winH)
+		// 复用上面 rebuild 已算好的指令，避免重复跑一次完整 CSS+Layout+Paint 管线。
+		img := surface.RenderToImage(pageCmds, winW, winH)
 		f, err := os.Create(*pngOut)
 		if err != nil {
 			log.Fatalf("创建 PNG 失败: %v", err)

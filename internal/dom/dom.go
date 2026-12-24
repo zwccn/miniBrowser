@@ -80,6 +80,10 @@ type Document struct {
 	OnDirty   func() // DOM 变更回调，用于触发下一帧重排重绘
 	Mutations []MutationRecord // 待投递的 DOM 变更记录（由 MutationObserver 消费）
 	muteMutations bool         // ReplaceChild 内部合并记录时使用
+
+	// DirtyRoots 记录自上次 TakeDirtyRoots 以来发生变更的目标节点，
+	// 供增量样式级联与局部重排确定受影响子树。
+	DirtyRoots []*Node
 }
 
 // MarkDirty 标记文档已变更并通知宿主。
@@ -88,6 +92,21 @@ func (d *Document) MarkDirty() {
 	if d.OnDirty != nil {
 		d.OnDirty()
 	}
+}
+
+// MarkDirtyAt 记录变更目标节点并标记脏，供 dom 与 js 包变更 DOM 时调用。
+func (d *Document) MarkDirtyAt(n *Node) {
+	if n != nil {
+		d.DirtyRoots = append(d.DirtyRoots, n)
+	}
+	d.MarkDirty()
+}
+
+// TakeDirtyRoots 取出并清空累积的变更目标节点。
+func (d *Document) TakeDirtyRoots() []*Node {
+	roots := d.DirtyRoots
+	d.DirtyRoots = nil
+	return roots
 }
 
 func (d *Document) recordMutation(r MutationRecord) {
