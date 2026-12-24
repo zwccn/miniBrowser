@@ -27,6 +27,11 @@ type ImageLoader interface {
 	FetchImage(ref string) (image.Image, error)
 }
 
+// ResponseLoader 是可选扩展：返回 HTTP 状态码、响应头与响应体（供 fetch/XHR 使用）。
+type ResponseLoader interface {
+	FetchResponse(ref string) (int, http.Header, []byte, error)
+}
+
 // ResolveURL 按 base 解析相对资源引用；base 为 URL 或本地文件路径。
 func ResolveURL(base, ref string) string {
 	ref = strings.TrimSpace(ref)
@@ -84,6 +89,25 @@ func (l *HTTPLoader) Fetch(ref string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20)) // 限制 16 MiB
 }
 
+// FetchResponse 返回完整 HTTP 响应（状态码、响应头与响应体）。
+func (l *HTTPLoader) FetchResponse(ref string) (int, http.Header, []byte, error) {
+	target := ResolveURL(l.Base, ref)
+	client := l.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Get(target)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("fetch %s: %w", target, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return resp.StatusCode, resp.Header, nil, err
+	}
+	return resp.StatusCode, resp.Header, body, nil
+}
+
 // FetchImage 从 HTTP(S) 加载并解码图片。
 func (l *HTTPLoader) FetchImage(ref string) (image.Image, error) {
 	data, err := l.Fetch(ref)
@@ -105,6 +129,21 @@ func NewFileLoader(dir string) *FileLoader { return &FileLoader{Dir: dir} }
 func (l *FileLoader) Fetch(ref string) ([]byte, error) {
 	target := l.resolve(ref)
 	return os.ReadFile(target)
+}
+
+// FetchResponse 返回本地文件响应（成功 200，缺失 404）。
+func (l *FileLoader) FetchResponse(ref string) (int, http.Header, []byte, error) {
+	target := l.resolve(ref)
+	data, err := os.ReadFile(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 404, http.Header{}, nil, err
+		}
+		return 0, nil, nil, err
+	}
+	h := make(http.Header)
+	h.Set("content-type", http.DetectContentType(data))
+	return 200, h, data, nil
 }
 
 // FetchImage 解码本地图片文件。

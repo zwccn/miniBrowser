@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-B · fetch/XHR 与 ES Modules</title>
+<script type="importmap">
+  {"imports": {"util": "./demo_p7b_util.js"}}
+</script>
+<style>
+  body { margin: 0; padding: 16px; font-family: "Segoe UI", sans-serif; background: #f2f5fa; color: #1b2430; }
+  h1 { font-size: 19px; margin: 0 0 12px; }
+  #out { font-family: monospace; font-size: 13px; line-height: 1.8; background: #fff; border: 1px solid #cfd8e8; border-radius: 8px; padding: 12px; }
+</style>
+</head>
+<body>
+<h1>P7-B · fetch / XHR / URL / ES Modules</h1>
+<div id="out">loading...</div>
+<script type="module">
+  import { double, label } from 'util';
+  const lines = [];
+  lines.push('ES Module: ' + label + ' double(21)=' + double(21));
+  const u = new URL('https://example.com/a?x=1&y=2#top');
+  u.searchParams.set('x', '9');
+  lines.push('URL: ' + u.host + u.pathname + ' ' + u.search + ' ' + u.hash);
+  fetch('./demo_p7b_data.json').then(function (r) {
+    return r.json().then(function (j) {
+      lines.push('fetch: ' + r.status + ' ' + j.name + ' v' + j.version);
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', './demo_p7b_data.json', false);
+      xhr.responseType = 'json';
+      xhr.send();
+      lines.push('XHR: ' + xhr.status + ' ' + xhr.response.name);
+      document.getElementById('out').textContent = lines.join('\n');
+    });
+  });
+</script>
+</body>
+</html>

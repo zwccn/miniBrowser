@@ -3,7 +3,7 @@
 > 基线说明：Chrome 109（2023-01-11，V8 10.9）≈ ES2023 + CSS Level 3 完整 + Level 4 前 60%。
 > JS 语言层由 moejs 提供，已满足 ES2023；本清单仅记录 **Chrome 109 已有、miniBrowser 尚未实现** 的能力。
 > 评估文档：`docs/chrome109.md`（其第 4 节为早期设计稿对照，已过时）。
-> 当前代码基线：`2a37518` 及后续 P7-B 批次4（P0~P6、P7-A 及 P7-B B4/B5/B6/B7/B8/B9/B11/B12/B13 完成）。
+> 当前代码基线：`deed419` 及后续 P7-B 批次5（P0~P6、P7-A 及 P7-B B4/B5/B6/B7/B8/B9/B10/B11/B12/B13/B14 完成）。
 
 ## 工作量标记
 
@@ -36,7 +36,7 @@
 
 > 已知近似：阴影模糊以多层递减透明度矩形近似；`letter-spacing` 逐 rune 绘制；`dataset` 对已存在 `data-*` 双向同步（新增字段需先 `setAttribute`）；`getComputedStyle` 返回属性快照；`background-image` 仅单图（多背景见 B6）。
 
-## P7-B：高频 × 大工作量 / 中频 × 中小工作量 — 进行中（B4/B5/B6/B7/B8/B9/B11/B12/B13 已完成 ✅）
+## P7-B：高频 × 大工作量 / 中频 × 中小工作量 — 进行中（B4/B5/B6/B7/B8/B9/B10/B11/B12/B13/B14 已完成 ✅）
 
 | # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
 |---|------|----------------|--------|------|
@@ -49,11 +49,11 @@
 | B7 | `<textarea>` 多行编辑、`<select>` 下拉、表单校验（`required`/`pattern`） | 早期 | M | 已完成（Enter 换行、下拉弹层与 `change`、`validity`/`checkValidity`/`reportValidity`/`setCustomValidity`、`:valid`/`:invalid` 与提交拦截） |
 | B8 | `<picture>` / `srcset` / `sizes` / `loading="lazy"` | 早期 | M | 已完成（`<source media|type>` 选择、`w`/`x` 描述符与 `sizes` 媒体条件、视口外延迟加载） |
 | B9 | Canvas 2D 剩余：`translate/rotate/scale/setTransform`、`roundRect`、`measureText`、`getImageData`/`putImageData`、`toDataURL` | 99 | M | 已完成（含 `transform`/`resetTransform`/`getTransform`，ImageData.data 为普通 JS Array，roundRect 统一圆角） |
-| B10 | `fetch` / `XMLHttpRequest` + `URL` / `URLSearchParams` | 早期 | M–L | 待办 |
+| B10 | `fetch` / `XMLHttpRequest` + `URL` / `URLSearchParams` | 早期 | M–L | 已完成（真实 Promise、Response.text/json/headers/clone、同步与异步 XHR、`responseType=json`、URL 全属性双向读写与 searchParams 同步） |
 | B11 | `localStorage` / `sessionStorage` / `document.cookie` | 早期 | M | 已完成（按 origin 隔离，localStorage 与 Cookie 持久化到 `%LOCALAPPDATA%/miniBrowser/storage`） |
 | B12 | `ResizeObserver` / `MutationObserver` / `IntersectionObserver` | 64 / 51 | M | 已完成（DOM 变更记录 + 微任务近似投递；`observe`/`unobserve`/`disconnect`/`takeRecords`；`contentRect`/`borderBoxSize`/`intersectionRatio`/`rootBounds`/`rootMargin`/`threshold`） |
 | B13 | `scroll-behavior: smooth`、`scroll-snap`、`scroll-padding`/`scroll-margin` | 61 / 69 | M | 已完成（`x/y/both` + `proximity/mandatory`、`start/center/end`、`scroll-padding`/`scroll-margin` 四边与单边、300ms 缓动平滑滚动） |
-| B14 | ES Modules（`<script type="module">`）+ Import Maps | 61 / 89 | M–L | 待办 |
+| B14 | ES Modules（`<script type="module">`）+ Import Maps | 61 / 89 | M–L | 已完成（moejs Importer 同源模块图、静态 import/export、`<script type="importmap">` 的 `imports`/`scopes` 精确与前缀映射、相对路径解析） |
 | B15 | `filter` / `backdrop-filter` / `mix-blend-mode` | 53 / 76 / 41 | L | 待办 |
 
 ## P7-C：低频 × 大工作量 — 后置 / 暂不做

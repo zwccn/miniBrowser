@@ -40,6 +40,7 @@ type MoeEngine struct {
 	canvasContexts   map[*dom.Node]*engine.Object
 	ImageResolver    func(src string) image.Image            // 供 Canvas 2D drawImage 加载 <img> 位图
 	CanvasRasterizer func(*canvas.Surface) image.Image       // 供 getImageData / toDataURL 光栅化命令序列
+	Fetcher          FetchFunc                               // 供 fetch / XMLHttpRequest 发起资源请求
 
 	windowObj      *engine.Object
 	winListeners   []winListener
@@ -60,18 +61,27 @@ type MoeEngine struct {
 
 	observers  []*observerState   // P7-B：Mutation / Resize / Intersection Observer
 	smoothJobs []*smoothScrollJob // P7-B：scroll-behavior: smooth 插值任务
+
+	moduleLoader  func(ref string) (string, error) // P7-B：ES Module 源码加载
+	moduleEntries map[string]moduleEntry           // 虚拟 specifier -> 入口模块源码
+	moduleCache   map[string]*moejs.Module         // 绝对 URL -> 已编译模块
+	moduleByPtr   map[*moejs.Module]string         // 已编译模块 -> 绝对 URL
+	importMap     importMap                        // <script type="importmap">
 }
 
 // NewMoeEngine 创建引擎并注入 document / window / console 全局对象。
 func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e := &MoeEngine{
 		doc:           doc,
-		rt:            moejs.NewRuntime(moejs.Options{}),
 		nodeToObj:     make(map[*dom.Node]*engine.Object),
 		objToNode:     make(map[*engine.Object]*dom.Node),
 		registrations: make(map[listenerKey][]jsListener),
 		rafTimers:     make(map[int]int),
+		moduleEntries: make(map[string]moduleEntry),
+		moduleCache:   make(map[string]*moejs.Module),
+		moduleByPtr:   make(map[*moejs.Module]string),
 	}
+	e.rt = moejs.NewRuntime(moejs.Options{Importer: e.newModuleImporter()})
 	docObj := e.buildDocument()
 	e.installDocumentAPI(docObj)
 	_ = e.rt.SetGlobal("document", docObj)
@@ -86,6 +96,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.installEventConstructor(winObj)
 	e.installStorageAPI(winObj, docObj)
 	e.installObservers(winObj)
+	e.installFetchAPI(winObj)
 	return e
 }
 

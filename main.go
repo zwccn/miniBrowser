@@ -4,6 +4,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"image"
 	"image/png"
 	"log"
@@ -245,6 +246,24 @@ func main() {
 		s.engine.CanvasRasterizer = func(sf *canvas.Surface) image.Image {
 			return render.RenderCanvas(sf, fonts)
 		}
+		s.engine.Fetcher = func(target string) (int, map[string]string, []byte, error) {
+			rl, ok := ld.(base.ResponseLoader)
+			if !ok {
+				return 0, nil, nil, fmt.Errorf("当前加载器不支持 fetch/XHR")
+			}
+			status, hdr, body, err := rl.FetchResponse(target)
+			headers := make(map[string]string, len(hdr))
+			for k, v := range hdr {
+				if len(v) > 0 {
+					headers[strings.ToLower(k)] = v[0]
+				}
+			}
+			return status, headers, body, err
+		}
+		s.engine.SetModuleLoader(func(target string) (string, error) {
+			data, err := ld.Fetch(target)
+			return string(data), err
+		})
 		s.engine.SetDispatcher(s.disp)
 		s.engine.SetOnScriptError(func(err error) { log.Printf("JS 异常: %v", err) })
 		s.engine.SetLocation(ref)
@@ -298,6 +317,27 @@ func main() {
 			}
 			if _, err := s.engine.ExecNamed(sc.Name, code); err != nil {
 				log.Printf("执行脚本失败 (%s): %v", sc.Name, err)
+			}
+		}
+		for _, raw := range js.CollectImportMaps(doc) {
+			if err := s.engine.SetImportMap(raw); err != nil {
+				log.Printf("解析 importmap 失败: %v", err)
+			}
+		}
+		for _, sc := range js.CollectModuleScripts(doc) {
+			code := sc.Code
+			scriptBase := baseRef
+			if sc.Src != "" {
+				scriptBase = base.ResolveURL(baseRef, sc.Src)
+				data, err := ld.Fetch(scriptBase)
+				if err != nil {
+					log.Printf("加载 ES 模块失败 (%s): %v", scriptBase, err)
+					continue
+				}
+				code = string(data)
+			}
+			if _, err := s.engine.ExecModule(sc.Name, code, scriptBase); err != nil {
+				log.Printf("执行 ES 模块失败 (%s): %v", sc.Name, err)
 			}
 		}
 		s.engine.DispatchWindowEvent("DOMContentLoaded", nil)
