@@ -82,6 +82,7 @@ type Dispatcher struct {
 
 	pressTarget *dom.Node
 	pressButton int
+	scrollDrag  *scrollbarDrag
 }
 
 // NewDispatcher 创建事件分发器。
@@ -592,6 +593,9 @@ func (d *Dispatcher) SetScroll(n *dom.Node, x, y float64) bool {
 		return false
 	}
 	n.ScrollX, n.ScrollY = x, y
+	if b := d.boxByNode[n]; b != nil {
+		b.ScrollX, b.ScrollY = x, y
+	}
 	d.Doc.MarkDirty()
 	if d.OnScroll != nil {
 		d.OnScroll(n)

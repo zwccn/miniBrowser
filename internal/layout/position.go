@@ -308,6 +308,70 @@ func (s *layoutSession) layoutSticky() {
 // ScrollbarWidth 是 overlay 滚动条的视觉宽度（不占用布局宽度，避免影响既有排版）。
 const ScrollbarWidth = 10.0
 
+// ScrollbarGeometry 描述一条 overlay 滚动条的轨道与滑块绝对坐标。
+// 由 Box.Scrollbars 统一计算，paint 绘制与 event 命中测试共用，保证二者一致。
+type ScrollbarGeometry struct {
+	Vertical  bool
+	Track     Rect    // 轨道矩形（累积 clip 的右侧或底部）
+	Thumb     Rect    // 滑块矩形（绝对坐标）
+	MaxScroll float64 // 对应轴的最大滚动偏移
+}
+
+// Scrollbars 返回本盒在给定累积裁剪区下的可见滚动条几何。
+// clip 为祖先与本盒 padding box 裁剪区的交集，与 paint.Build 中的 childCtx.clip 一致。
+func (b *Box) Scrollbars(clip *Rect) []ScrollbarGeometry {
+	if b == nil || clip == nil || (!b.HasVScroll && !b.HasHScroll) {
+		return nil
+	}
+	var out []ScrollbarGeometry
+	sbW := ScrollbarWidth
+	if b.HasVScroll && b.ContentH > b.ClientH {
+		trackH := b.ClientH
+		thumbH := trackH * b.ClientH / b.ContentH
+		if thumbH < 24 {
+			thumbH = 24
+		}
+		if thumbH > trackH {
+			thumbH = trackH
+		}
+		maxScroll := b.ContentH - b.ClientH
+		pos := 0.0
+		if maxScroll > 0 {
+			pos = b.ScrollY / maxScroll * (trackH - thumbH)
+		}
+		track := Rect{X: clip.X + clip.W - sbW, Y: clip.Y, W: sbW, H: trackH}
+		out = append(out, ScrollbarGeometry{
+			Vertical:  true,
+			Track:     track,
+			Thumb:     Rect{X: track.X, Y: track.Y + pos, W: sbW, H: thumbH},
+			MaxScroll: maxScroll,
+		})
+	}
+	if b.HasHScroll && b.ContentW > b.ClientW {
+		trackW := b.ClientW
+		thumbW := trackW * b.ClientW / b.ContentW
+		if thumbW < 24 {
+			thumbW = 24
+		}
+		if thumbW > trackW {
+			thumbW = trackW
+		}
+		maxScroll := b.ContentW - b.ClientW
+		pos := 0.0
+		if maxScroll > 0 {
+			pos = b.ScrollX / maxScroll * (trackW - thumbW)
+		}
+		track := Rect{X: clip.X, Y: clip.Y + clip.H - sbW, W: trackW, H: sbW}
+		out = append(out, ScrollbarGeometry{
+			Vertical:  false,
+			Track:     track,
+			Thumb:     Rect{X: track.X + pos, Y: track.Y, W: thumbW, H: sbW},
+			MaxScroll: maxScroll,
+		})
+	}
+	return out
+}
+
 // finalizeScroll 在定位与 sticky 调整完成后统一计算各滚动容器的内容尺寸与滚动条状态。
 func (s *layoutSession) finalizeScroll(root *Box, vw, vh float64) {
 	if root == nil {

@@ -422,7 +422,7 @@ func main() {
 				}
 				return s
 			}
-			if handleInputEvent(cur.disp, bar, winW, ev, paste) {
+			if handleInputEvent(cur.disp, bar, winW, ev, paste, h.SetCursor) {
 				dirty = true
 			}
 		},
@@ -497,19 +497,54 @@ func samePageFragment(ref, target string) (string, bool) {
 
 // handleInputEvent 把 gogpu 平台输入事件转换为地址栏操作或 DOM 事件，返回是否需要重绘。
 // 窗口模式下顶部 bar.Height 像素属于地址栏，其余事件的 y 坐标平移到页面内容坐标系。
-func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev gpucontext.InputEvent, paste func() string) bool {
+func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev gpucontext.InputEvent, paste func() string, setCursor func(gpucontext.CursorShape)) bool {
 	barH := float64(bar.Height)
+	updateCursor := func(x, y float64) {
+		if setCursor == nil {
+			return
+		}
+		if disp != nil {
+			if vertical, ok := disp.ScrollbarCursor(x, y); ok {
+				if vertical {
+					setCursor(gpucontext.CursorResizeNS)
+				} else {
+					setCursor(gpucontext.CursorResizeEW)
+				}
+				return
+			}
+		}
+		setCursor(gpucontext.CursorDefault)
+	}
 	switch e := ev.(type) {
 	case gpucontext.PointerEvent:
+		// 拖动滚动条期间指针可能移出页面或进入地址栏，继续跟踪以避免拖动中断。
+		if disp != nil && disp.IsScrollDragging() {
+			switch e.Type {
+			case gpucontext.PointerMove:
+				return disp.HandleScrollbarPointerMove(e.X, e.Y-barH)
+			case gpucontext.PointerUp:
+				if e.Button == gpucontext.ButtonLeft {
+					return disp.HandleScrollbarPointerUp()
+				}
+			}
+			return false
+		}
 		if e.Y < barH {
 			if e.Type == gpucontext.PointerDown && e.Button == gpucontext.ButtonLeft {
+				if setCursor != nil {
+					setCursor(gpucontext.CursorDefault)
+				}
 				return bar.HandlePointerDown(e.X, e.Y, winWidth)
+			}
+			if e.Type == gpucontext.PointerMove && setCursor != nil {
+				setCursor(gpucontext.CursorDefault)
 			}
 			return true
 		}
 		e.Y -= barH
 		switch e.Type {
 		case gpucontext.PointerMove:
+			updateCursor(e.X, e.Y)
 			if disp.HandlePointerMove(e.X, e.Y) {
 				return true
 			}
@@ -518,17 +553,26 @@ func handleInputEvent(disp *event.Dispatcher, bar *browser.Bar, winWidth int, ev
 				bar.Blur()
 			}
 			if e.Button == gpucontext.ButtonLeft {
+				if disp.HandleScrollbarPointerDown(e.X, e.Y) {
+					return true
+				}
 				if disp.HandlePointerDown(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers)) {
 					return true
 				}
 			}
 		case gpucontext.PointerUp:
 			if e.Button == gpucontext.ButtonLeft {
+				if disp.HandleScrollbarPointerUp() {
+					return true
+				}
 				if disp.HandlePointerUp(e.X, e.Y, int(e.Button), host.ModsToWeb(e.Modifiers)) {
 					return true
 				}
 			}
 		case gpucontext.PointerLeave:
+			if setCursor != nil {
+				setCursor(gpucontext.CursorDefault)
+			}
 			if disp.SetHover(nil, e.X, e.Y) {
 				return true
 			}

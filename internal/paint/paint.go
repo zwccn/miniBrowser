@@ -447,58 +447,22 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 
 // appendScrollbars 在可滚动容器的右侧/底部追加 overlay 滚动条指令。
 func appendScrollbars(cmds *[]Command, b *layout.Box, clip *Rect, opacity float64, z, sub int) {
-	if clip == nil || (!b.HasVScroll && !b.HasHScroll) {
+	geoms := b.Scrollbars((*layout.Rect)(clip))
+	if len(geoms) == 0 {
 		return
 	}
-	sbW := layout.ScrollbarWidth
 	order := 1 << 29 // 同 z-index 下绘制于容器内容之上
-	if b.HasVScroll && b.ContentH > b.ClientH {
-		trackH := b.ClientH
-		thumbH := trackH * b.ClientH / b.ContentH
-		if thumbH < 24 {
-			thumbH = 24
-		}
-		if thumbH > trackH {
-			thumbH = trackH
-		}
-		maxScroll := b.ContentH - b.ClientH
-		pos := 0.0
-		if maxScroll > 0 {
-			pos = b.ScrollY / maxScroll * (trackH - thumbH)
+	for _, g := range geoms {
+		pos, length := g.Thumb.Y-g.Track.Y, g.Thumb.H
+		if !g.Vertical {
+			pos, length = g.Thumb.X-g.Track.X, g.Thumb.W
 		}
 		*cmds = append(*cmds, Command{
 			Kind:       CmdScrollbar,
-			Vertical:   true,
-			ThumbLen:   thumbH,
+			Vertical:   g.Vertical,
+			ThumbLen:   length,
 			ThumbPos:   pos,
-			Rect:       Rect{X: clip.X + clip.W - sbW, Y: clip.Y, W: sbW, H: trackH},
-			Opacity:    opacity,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   sub,
-			Clip:       clip,
-		})
-	}
-	if b.HasHScroll && b.ContentW > b.ClientW {
-		trackW := b.ClientW
-		thumbW := trackW * b.ClientW / b.ContentW
-		if thumbW < 24 {
-			thumbW = 24
-		}
-		if thumbW > trackW {
-			thumbW = trackW
-		}
-		maxScroll := b.ContentW - b.ClientW
-		pos := 0.0
-		if maxScroll > 0 {
-			pos = b.ScrollX / maxScroll * (trackW - thumbW)
-		}
-		*cmds = append(*cmds, Command{
-			Kind:       CmdScrollbar,
-			Vertical:   false,
-			ThumbLen:   thumbW,
-			ThumbPos:   pos,
-			Rect:       Rect{X: clip.X, Y: clip.Y + clip.H - sbW, W: trackW, H: sbW},
+			Rect:       Rect(g.Track),
 			Opacity:    opacity,
 			ZIndex:     z,
 			PaintOrder: order,

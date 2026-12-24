@@ -18,7 +18,9 @@ type Callbacks struct {
 
 // Host 封装 gogpu.App 的生命周期。
 type Host struct {
-	app *gogpu.App
+	app        *gogpu.App
+	cursor     gpucontext.CursorShape
+	cursorInit bool
 }
 
 // New 创建窗口宿主，api 为指定的图形 API（"" 表示自动选择）。
@@ -73,6 +75,15 @@ func (h *Host) SetIMEEnabled(enabled bool) { h.app.SetIMEEnabled(enabled) }
 
 // ClipboardRead 读取系统剪贴板文本，用于地址栏粘贴。
 func (h *Host) ClipboardRead() (string, error) { return h.app.ClipboardRead() }
+
+// SetCursor 更新鼠标光标形状（同一形状不重复设置系统光标）。
+func (h *Host) SetCursor(shape gpucontext.CursorShape) {
+	if h.cursorInit && h.cursor == shape {
+		return
+	}
+	h.cursorInit, h.cursor = true, shape
+	h.app.SetCursor(shape)
+}
 
 // RequestRedraw 请求下一帧绘制。gogpu 采用事件驱动渲染，
 // DOM / 地址栏 / 滚动状态变化后必须调用它，否则画面不会刷新。
