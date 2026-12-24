@@ -179,6 +179,7 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 
 	e.installLocation(win)
 	e.installHistory(win)
+	e.installMatchMedia(win)
 }
 
 func (e *MoeEngine) currentViewport() (float64, float64) {

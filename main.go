@@ -5,9 +5,12 @@ package main
 import (
 	"flag"
 	"fmt"
+	"html"
 	"image"
 	"image/png"
 	"log"
+	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -52,6 +55,21 @@ const defaultHTML = `<!doctype html>
 </body>
 </html>`
 
+// errorPageHTML 生成初始页面加载失败时的内置错误提示页。
+func errorPageHTML(ref string, err error) string {
+	return fmt.Sprintf(`<!doctype html>
+<html><head><meta charset="utf-8"><title>加载失败</title>
+<style>
+body { font-family: sans-serif; background: #fafafa; color: #222; margin: 48px; line-height: 1.7; }
+h1 { color: #c0392b; font-size: 22px; }
+code { background: #eee; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
+</style></head><body>
+<h1>页面加载失败</h1>
+<p>地址：<code>%s</code></p>
+<p>原因：<code>%s</code></p>
+</body></html>`, html.EscapeString(ref), html.EscapeString(err.Error()))
+}
+
 // resolveBaseRef 返回考虑 <base href> 后的资源基准路径。
 func resolveBaseRef(doc *dom.Document, pageRef string) string {
 	ref := pageRef
@@ -66,10 +84,12 @@ func resolveBaseRef(doc *dom.Document, pageRef string) string {
 }
 
 // loaderFor 根据页面引用选择 HTTP 或本地文件加载器。
-func loaderFor(ref string) (base.Loader, base.ImageLoader) {
+// jar 为跨页面共享的 CookieJar，使 document.cookie 与 HTTP 请求互通。
+func loaderFor(ref string, jar http.CookieJar) (base.Loader, base.ImageLoader) {
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		h := base.NewHTTPLoader()
 		h.Base = ref
+		h.Jar = jar
 		return h, h
 	}
 	dir := ""
@@ -155,6 +175,9 @@ func main() {
 	if *pngOut == "" {
 		diskStore = browser.NewDiskStorage()
 	}
+	// 进程级共享 CookieJar：document.cookie 写入与 HTTP 请求同源互通，
+	// 使 Cookie 校验挑战页（set-cookie + location.reload）能正常通过。
+	cookieJar, _ := cookiejar.New(nil)
 
 	var dirty = true
 	var cur *pageState
@@ -211,7 +234,7 @@ func main() {
 			// 无来源参数时使用内置默认页。
 			src = defaultHTML
 		} else if src == "" {
-			ld, _ := loaderFor(ref)
+			ld, _ := loaderFor(ref, cookieJar)
 			data, err := ld.Fetch(ref)
 			if err != nil {
 				log.Printf("加载页面失败 (%s): %v", ref, err)
@@ -219,7 +242,7 @@ func main() {
 			}
 			src = string(data)
 		}
-		ld, imgLd := loaderFor(ref)
+		ld, imgLd := loaderFor(ref, cookieJar)
 		doc, err := dom.Parse(src)
 		if err != nil {
 			log.Printf("解析 HTML 失败: %v", err)
@@ -271,8 +294,12 @@ func main() {
 		s.engine.SetOnScriptError(func(err error) { log.Printf("JS 异常: %v", err) })
 		s.engine.SetLocation(ref)
 		s.engine.Store = diskStore
+		s.engine.SetCookieJar(cookieJar)
 		s.engine.LoadCookies()
 		s.engine.SetViewport(func() (float64, float64) { return float64(winW), float64(winH) })
+		s.engine.SetMediaEnv(func() css.MediaEnv {
+			return css.MediaEnv{ViewportW: float64(winW), ViewportH: float64(winH), DarkMode: *darkMode}
+		})
 		s.engine.SetNavigator(
 			func(href string) { pendingNav = base.ResolveURL(s.pageRef, href) },
 			historyControl,
@@ -450,14 +477,29 @@ func main() {
 	}
 
 	initErr := loadPage(initialRef, initialSrc)
-	bar.SetAddress(cur.pageRef)
 	if initErr != nil {
 		log.Printf("初始页面加载失败，使用错误提示: %v", initErr)
+		// 兜底加载内置错误页，保证 cur 非空，窗口与离屏模式都能正常显示或退出。
+		// 传入 initialRef 作为 pageRef 且 src 非空，不会再次发起网络请求。
+		if fallbackErr := loadPage(initialRef, errorPageHTML(initialRef, initErr)); fallbackErr != nil {
+			log.Fatalf("加载错误提示页失败: %v", fallbackErr)
+		}
 		bar.SetStatus(initErr.Error(), true)
 	}
+	bar.SetAddress(cur.pageRef)
 
 	// 离屏导出模式
 	if *pngOut != "" {
+		// 处理加载脚本同步触发的导航（如 Cookie 校验挑战页的 location.reload()）。
+		// 限制次数防止无限重载；jar 中的 Cookie 会随每次重载请求自动发送。
+		for n := 0; n < 8 && pendingNav != ""; n++ {
+			target := pendingNav
+			pendingNav = ""
+			if err := loadPage(target, ""); err != nil {
+				log.Printf("离屏自动导航失败 (%s): %v", target, err)
+				break
+			}
+		}
 		if *virtualTime > 0 {
 			// 按 50ms 步进推进虚拟时间与动画时钟，使 transition/keyframes 在正确的时刻触发
 			total := *virtualTime
@@ -520,6 +562,7 @@ func main() {
 			dirty = true
 			if cur != nil {
 				cur.engine.DispatchWindowEvent("resize", nil)
+				cur.engine.NotifyMediaQueryChange()
 			}
 		},
 		OnInput: func(ev gpucontext.InputEvent) {

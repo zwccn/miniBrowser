@@ -54,6 +54,8 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **网络 API 与 ES Modules（P7-B 批次5）**：`URL` / `URLSearchParams`、`fetch`（Promise + `Response.text()`/`json()`/`headers`）、`XMLHttpRequest`（同步/异步、`responseType='json'`）；`<script type="module">` 与 `<script type="importmap">`（`imports` / `scopes`）。
 - **Grid / transform / 动画 / 视觉特效（P7-B 批次6）**：CSS Grid L1（`fr`/`px`/`%`/`auto`/`minmax`/`repeat` 轨道、`grid-column`/`grid-row` 线号与 `span`、`gap`、稀疏自动放置与对齐）；CSS `transform` 与独立 `translate`/`rotate`/`scale`、`transform-origin`；`@keyframes` / `animation` / `transition`（颜色、数值、长度、矩阵插值与缓动）；`filter`（`grayscale`/`sepia`/`invert`/`brightness`/`contrast`/`saturate`/`opacity`）与 `mix-blend-mode`（`multiply`/`screen`/`overlay`）。
 - **级联层 / 注册属性 / 逻辑属性与滚动行为（P7-C）**：`@layer`（跨样式表全局层顺序、未分层覆盖与 `!important` 层序反转）、`@property`（`syntax` 类型校验、`inherits`、`initial-value`）、`lh`/`rlh` 单位、逻辑属性（`margin`/`padding`/`inset`/`border` 的 `inline`/`block`、`inline-size`/`block-size`）；`overscroll-behavior`（滚动链与 `contain`/`none` 阻断）、`scrollbar-gutter`（`stable`/`stable both-edges`）、`::-webkit-scrollbar` 外观定制（宽度、轨道与滑块背景/圆角）、HTML `inert`（命中与焦点屏蔽）。
+- **CSSOM View `matchMedia`（Chrome 9+）**：`window.matchMedia(query)` 返回 `MediaQueryList`（`media` / `matches` 实时求值、`change` 事件、`addEventListener` / `removeEventListener` 与旧版 `addListener` / `removeListener`），复用 `@media` 求值引擎，视口与深色模式变化时派发 `change`。
+- **工程化与网络健壮性**：GitHub Actions CI、MIT 许可、黄金图像素回归、单元测试与性能基准；节点级局部重排（CSS 增量级联、视觉-only 跳过 Layout、隔离边界子树重排）；HTTP 请求显式 `User-Agent: miniBrowser/1.0`（规避 CDN 对 Go 默认 UA 的 403 拦截）；进程级共享 `CookieJar` 使 `document.cookie` 与 HTTP 请求同源互通，支持 `Set-Cookie` + `location.reload()` 的 JS Cookie 校验挑战页；初始加载失败时渲染内置错误页而非崩溃。
 
 ## JS 交互与脏标记
 

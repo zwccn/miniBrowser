@@ -2,6 +2,7 @@
 package js
 
 import (
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -142,12 +143,37 @@ type cookieEntry struct {
 	expires time.Time // 零值表示会话 Cookie
 }
 
+// SetCookieJar 绑定与 HTTP 加载器共享的 CookieJar，使 document.cookie 与网络请求互通。
+func (e *MoeEngine) SetCookieJar(jar http.CookieJar) { e.CookieJar = jar }
+
+// cookieURL 返回当前页面 URL（供 CookieJar 匹配 domain/path）。
+func (e *MoeEngine) cookieURL() *url.URL {
+	if e.locationURL == "" {
+		return nil
+	}
+	u, err := url.Parse(e.locationURL)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	return u
+}
+
 // LoadCookies 从持久化后端恢复当前 origin 的 Cookie。
 func (e *MoeEngine) LoadCookies() {
 	if e.Store == nil {
 		return
 	}
 	if m := e.Store.Load("cookie", e.storageOrigin()); m != nil {
+		if e.CookieJar != nil {
+			if u := e.cookieURL(); u != nil {
+				cs := make([]*http.Cookie, 0, len(m))
+				for k, v := range m {
+					cs = append(cs, &http.Cookie{Name: k, Value: v, Path: "/"})
+				}
+				e.CookieJar.SetCookies(u, cs)
+				return
+			}
+		}
 		for k, v := range m {
 			e.cookieMap()[k] = cookieEntry{value: v}
 		}
@@ -162,6 +188,16 @@ func (e *MoeEngine) cookieMap() map[string]cookieEntry {
 }
 
 func (e *MoeEngine) cookieString() string {
+	if e.CookieJar != nil {
+		if u := e.cookieURL(); u != nil {
+			parts := make([]string, 0)
+			for _, c := range e.CookieJar.Cookies(u) {
+				parts = append(parts, c.Name+"="+c.Value)
+			}
+			sort.Strings(parts)
+			return strings.Join(parts, "; ")
+		}
+	}
 	now := time.Now()
 	var parts []string
 	for k, c := range e.cookieMap() {
@@ -179,6 +215,19 @@ func (e *MoeEngine) setCookie(raw string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return
+	}
+	// 共享 CookieJar 时，直接以标准库解析 Set-Cookie 并写入 jar，
+	// 使 document.cookie 与 HTTP 请求的 Cookie 头保持同源同步。
+	if e.CookieJar != nil {
+		if u := e.cookieURL(); u != nil {
+			resp := &http.Response{Header: http.Header{"Set-Cookie": {raw}}}
+			cs := resp.Cookies()
+			if len(cs) > 0 {
+				e.CookieJar.SetCookies(u, cs)
+			}
+			e.persistCookies()
+			return
+		}
 	}
 	segs := strings.Split(raw, ";")
 	first := strings.TrimSpace(segs[0])
@@ -210,12 +259,26 @@ func (e *MoeEngine) setCookie(raw string) {
 		}
 	}
 	e.cookieMap()[name] = entry
-	if e.Store != nil {
-		m := make(map[string]string)
+	e.persistCookies()
+}
+
+// persistCookies 将当前 cookie 持久化到 Store（jar 模式从 jar 收集）。
+func (e *MoeEngine) persistCookies() {
+	if e.Store == nil {
+		return
+	}
+	m := make(map[string]string)
+	if e.CookieJar != nil {
+		if u := e.cookieURL(); u != nil {
+			for _, c := range e.CookieJar.Cookies(u) {
+				m[c.Name] = c.Value
+			}
+		}
+	} else {
 		for k, c := range e.cookies {
 			m[k] = c.value
 		}
-		e.Store.Save("cookie", e.storageOrigin(), m)
 	}
+	e.Store.Save("cookie", e.storageOrigin(), m)
 }
 

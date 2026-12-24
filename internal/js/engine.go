@@ -5,6 +5,7 @@ package js
 import (
 	"image"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -44,8 +45,10 @@ type MoeEngine struct {
 
 	windowObj      *engine.Object
 	winListeners   []winListener
+	mediaLists     []*mediaQueryList // matchMedia 返回的 MediaQueryList，用于视口变化时派发 change
 	locationURL    string
 	viewport       func() (float64, float64)
+	mediaEnv       func() css.MediaEnv // 供 matchMedia 求值的媒体环境（含 DarkMode/ReducedMotion）
 	navigate       func(href string)
 	historyControl func(op, url string, arg int) int
 	frameScheduler func(func())
@@ -57,8 +60,9 @@ type MoeEngine struct {
 	datasetProxyFactory moejs.Value // DOMStringMap Proxy 工厂
 	customEvents  map[*engine.Object]*event.Event
 
-	Store   StorageBackend          // 可选：localStorage / cookie 持久化后端
-	cookies map[string]cookieEntry // document.cookie 内存表
+	Store     StorageBackend    // 可选：localStorage / cookie 持久化后端
+	CookieJar http.CookieJar    // 可选：与 HTTP 加载器共享的 Cookie 存储
+	cookies   map[string]cookieEntry // document.cookie 内存表（未设 CookieJar 时使用）
 
 	observers  []*observerState   // P7-B：Mutation / Resize / Intersection Observer
 	smoothJobs []*smoothScrollJob // P7-B：scroll-behavior: smooth 插值任务
@@ -104,6 +108,9 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 
 // SetViewport 设置视口尺寸查询回调（供 window.innerWidth/innerHeight）。
 func (e *MoeEngine) SetViewport(fn func() (float64, float64)) { e.viewport = fn }
+
+// SetMediaEnv 设置媒体环境查询回调（供 window.matchMedia 求值）。
+func (e *MoeEngine) SetMediaEnv(fn func() css.MediaEnv) { e.mediaEnv = fn }
 
 // SetNavigator 设置页面导航与历史控制回调。
 func (e *MoeEngine) SetNavigator(nav func(href string), history func(op, url string, arg int) int) {

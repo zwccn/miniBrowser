@@ -58,10 +58,17 @@ func ResolveURL(base, ref string) string {
 	return filepath.ToSlash(filepath.Join(filepath.Dir(base), ref))
 }
 
+// DefaultUserAgent 是 HTTP 请求的默认 User-Agent。
+// Go 默认的 "Go-http-client/1.1" 会被部分 CDN/WAF 以 403 拒绝，
+// 因此需要显式设置一个标识自身的 UA。
+const DefaultUserAgent = "miniBrowser/1.0"
+
 // HTTPLoader 是基于 net/http 的默认加载器。
 type HTTPLoader struct {
-	Client *http.Client
-	Base   string // 页面 URL，用于解析相对资源
+	Client    *http.Client
+	Base      string        // 页面 URL，用于解析相对资源
+	UserAgent string        // 留空则使用 DefaultUserAgent
+	Jar       http.CookieJar // 可选：与 JS 引擎共享的 CookieJar
 }
 
 // NewHTTPLoader 创建带超时的 HTTP 加载器。
@@ -71,14 +78,39 @@ func NewHTTPLoader() *HTTPLoader {
 	}
 }
 
+// httpClient 返回实际使用的 http.Client，并按需挂载共享 CookieJar。
+func (l *HTTPLoader) httpClient() *http.Client {
+	c := l.Client
+	if c == nil {
+		c = http.DefaultClient
+	}
+	if l.Jar != nil && c.Jar == nil {
+		// 克隆避免污染调用方共享的 Client（如 http.DefaultClient）。
+		cp := *c
+		cp.Jar = l.Jar
+		return &cp
+	}
+	return c
+}
+
+// doGet 发起带默认 User-Agent 的 GET 请求。
+func (l *HTTPLoader) doGet(target string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, fmt.Errorf("request %s: %w", target, err)
+	}
+	ua := l.UserAgent
+	if ua == "" {
+		ua = DefaultUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
+	return l.httpClient().Do(req)
+}
+
 // Fetch 获取 URL 内容，非 2xx 状态码返回错误。
 func (l *HTTPLoader) Fetch(ref string) ([]byte, error) {
 	target := ResolveURL(l.Base, ref)
-	client := l.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Get(target)
+	resp, err := l.doGet(target)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", target, err)
 	}
@@ -92,11 +124,7 @@ func (l *HTTPLoader) Fetch(ref string) ([]byte, error) {
 // FetchResponse 返回完整 HTTP 响应（状态码、响应头与响应体）。
 func (l *HTTPLoader) FetchResponse(ref string) (int, http.Header, []byte, error) {
 	target := ResolveURL(l.Base, ref)
-	client := l.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Get(target)
+	resp, err := l.doGet(target)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("fetch %s: %w", target, err)
 	}
