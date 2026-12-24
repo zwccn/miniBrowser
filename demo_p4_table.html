@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P4 表格布局（fixed）</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  table { width: 600px; border-spacing: 0; table-layout: fixed; }
+  caption { font-weight: bold; margin-bottom: 8px; }
+  th, td { border: 1px solid #888; padding: 6px; }
+  th { background: #e8f0fe; }
+  .sum { background: #f5f5f5; font-weight: bold; }
+</style>
+</head>
+<body>
+  <h1>表格布局：fixed + colspan / rowspan</h1>
+  <table>
+    <caption>季度销售报表</caption>
+    <colgroup>
+      <col style="width: 140px">
+      <col>
+      <col>
+      <col>
+    </colgroup>
+    <thead>
+      <tr><th>地区</th><th>Q1</th><th>Q2</th><th>备注</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td rowspan="2">华东</td>
+        <td>120</td><td>135</td>
+        <td rowspan="2">稳定增长</td>
+      </tr>
+      <tr><td>140</td><td>150</td></tr>
+      <tr>
+        <td colspan="3" class="sum">上半年合计</td>
+        <td class="sum">545</td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

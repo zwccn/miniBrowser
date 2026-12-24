@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P4 现代 HTML 元素</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  details { margin: 8px 0; }
+  summary { font-weight: bold; }
+  dialog { width: 320px; }
+</style>
+</head>
+<body>
+  <h1>details / summary / template / dialog</h1>
+
+  <details id="d1">
+    <summary>点击展开第一项</summary>
+    <p>这是折叠内容，仅在 open 时显示。</p>
+  </details>
+  <details id="d2" open>
+    <summary>已展开的第二项</summary>
+    <p>默认展开的内容。</p>
+  </details>
+
+  <template id="tpl">
+    <p id="in-template">模板内容不应出现在页面中</p>
+  </template>
+
+  <dialog id="dlg">
+    <h2>模态对话框</h2>
+    <p>由 window.showModal() 打开并居中显示。</p>
+  </dialog>
+
+  <script>
+    // 模板内容处于 inert 状态：querySelector 不应命中
+    window.templateHidden = document.getElementById('in-template') === null;
+    setTimeout(function () {
+      document.getElementById('dlg').showModal();
+    }, 100);
+  </script>
+</body>
+</html>

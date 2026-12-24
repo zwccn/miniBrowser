@@ -4,6 +4,7 @@
 package css
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,8 @@ type Color struct {
 	R, G, B, A float64
 }
 
-// ParseColor 解析 #rgb / #rrggbb / rgb(r,g,b) / CSS 具名颜色（148 色）。
+// ParseColor 解析 #rgb / #rgba / #rrggbb / #rrggbbaa / rgb() / rgba() /
+// hsl() / hsla() / 148 个 CSS 具名色 / transparent。
 func ParseColor(s string) (Color, bool) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" {
@@ -34,51 +36,305 @@ func ParseColor(s string) (Color, bool) {
 	}
 	if strings.HasPrefix(s, "#") {
 		hex := s[1:]
-		if len(hex) == 3 {
-			hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
-		}
-		if len(hex) != 6 {
+		switch len(hex) {
+		case 3, 4:
+			var b strings.Builder
+			for _, ch := range hex {
+				b.WriteByte(byte(ch))
+				b.WriteByte(byte(ch))
+			}
+			hex = b.String()
+		case 6, 8:
+		default:
 			return Color{}, false
 		}
 		v, err := strconv.ParseUint(hex, 16, 32)
 		if err != nil {
 			return Color{}, false
 		}
-		return Color{
-			R: float64((v >> 16) & 0xff) / 255,
-			G: float64((v >> 8) & 0xff) / 255,
-			B: float64(v & 0xff) / 255,
-			A: 1,
-		}, true
+		var c Color
+		if len(hex) == 8 {
+			c = Color{
+				R: float64((v>>24)&0xff) / 255,
+				G: float64((v>>16)&0xff) / 255,
+				B: float64((v>>8)&0xff) / 255,
+				A: float64(v&0xff) / 255,
+			}
+		} else {
+			c = Color{
+				R: float64((v>>16)&0xff) / 255,
+				G: float64((v>>8)&0xff) / 255,
+				B: float64(v&0xff) / 255,
+				A: 1,
+			}
+		}
+		return c, true
 	}
 	if strings.HasPrefix(s, "rgb(") && strings.HasSuffix(s, ")") {
-		parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(s, "rgb("), ")"), ",")
-		if len(parts) != 3 {
-			return Color{}, false
-		}
-		var c Color
-		for i, p := range parts {
-			v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
-			if err != nil {
-				return Color{}, false
-			}
-			switch i {
-			case 0:
-				c.R = v / 255
-			case 1:
-				c.G = v / 255
-			case 2:
-				c.B = v / 255
-			}
-		}
-		c.A = 1
-		return c, true
+		return parseRGBFunc(s[4:len(s)-1], false)
+	}
+	if strings.HasPrefix(s, "rgba(") && strings.HasSuffix(s, ")") {
+		return parseRGBFunc(s[5:len(s)-1], true)
+	}
+	if strings.HasPrefix(s, "hsl(") && strings.HasSuffix(s, ")") {
+		return parseHSLFunc(s[4:len(s)-1], false)
+	}
+	if strings.HasPrefix(s, "hsla(") && strings.HasSuffix(s, ")") {
+		return parseHSLFunc(s[5:len(s)-1], true)
 	}
 	return Color{}, false
 }
 
-// Rect 用于 margin / padding，顺序上右下左。
+func parseRGBFunc(body string, forceAlpha bool) (Color, bool) {
+	hasSlash := strings.Contains(body, "/")
+	body = strings.ReplaceAll(body, "/", " ")
+	fields := strings.FieldsFunc(body, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	if len(fields) < 3 || len(fields) > 4 {
+		return Color{}, false
+	}
+	if len(fields) == 4 && !forceAlpha && !hasSlash {
+		return Color{}, false
+	}
+	var vals [4]float64
+	vals[3] = 1
+	for i := 0; i < len(fields); i++ {
+		v, ok := parseCSSFloat(fields[i])
+		if !ok {
+			return Color{}, false
+		}
+		if strings.HasSuffix(fields[i], "%") {
+			v = v * 255 / 100
+		}
+		vals[i] = v
+	}
+	if vals[0] < 0 || vals[0] > 255 || vals[1] < 0 || vals[1] > 255 || vals[2] < 0 || vals[2] > 255 {
+		return Color{}, false
+	}
+	return Color{vals[0] / 255, vals[1] / 255, vals[2] / 255, clamp01(vals[3])}, true
+}
+
+func parseHSLFunc(body string, forceAlpha bool) (Color, bool) {
+	body = strings.ReplaceAll(body, "/", " ")
+	fields := strings.FieldsFunc(body, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	if len(fields) < 3 || len(fields) > 4 {
+		return Color{}, false
+	}
+	if len(fields) == 4 && !forceAlpha {
+		return Color{}, false
+	}
+	h, ok := parseCSSFloat(strings.TrimSuffix(fields[0], "deg"))
+	if !ok {
+		return Color{}, false
+	}
+	s, ok := parseCSSFloat(strings.TrimSuffix(fields[1], "%"))
+	if !ok {
+		return Color{}, false
+	}
+	l, ok := parseCSSFloat(strings.TrimSuffix(fields[2], "%"))
+	if !ok {
+		return Color{}, false
+	}
+	a := 1.0
+	if len(fields) == 4 {
+		a, ok = parseCSSFloat(fields[3])
+		if !ok {
+			return Color{}, false
+		}
+	}
+	s /= 100
+	l /= 100
+	if s < 0 || s > 1 || l < 0 || l > 1 {
+		return Color{}, false
+	}
+	h = math.Mod(h, 360)
+	if h < 0 {
+		h += 360
+	}
+	c := (1 - math.Abs(2*l-1)) * s
+	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
+	m := l - c/2
+	var r, g, b float64
+	switch {
+	case h < 60:
+		r, g, b = c, x, 0
+	case h < 120:
+		r, g, b = x, c, 0
+	case h < 180:
+		r, g, b = 0, c, x
+	case h < 240:
+		r, g, b = 0, x, c
+	case h < 300:
+		r, g, b = x, 0, c
+	default:
+		r, g, b = c, 0, x
+	}
+	return Color{r + m, g + m, b + m, clamp01(a)}, true
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// Length 表示 CSS 长度值；Unit 为 "auto" 时由布局阶段决定。
+type Length struct {
+	Val  float64
+	Unit string // auto | px | em | rem | % | vw | vh | pt
+}
+
+// ResolveCtx 是长度换算所需的上下文。
+type ResolveCtx struct {
+	FontSize, RootFontSize          float64
+	ViewportW, ViewportH, ContainingW float64
+}
+
+// AutoLength 返回 auto 长度。
+func AutoLength() Length { return Length{Unit: "auto"} }
+
+// Px 返回像素长度。
+func Px(v float64) Length { return Length{Val: v, Unit: "px"} }
+
+// IsAuto 判断是否为 auto 或未指定。
+func (l Length) IsAuto() bool { return l.Unit == "auto" || l.Unit == "" }
+
+// Resolve 把长度换算为像素。
+func (l Length) Resolve(c ResolveCtx) float64 {
+	if l.IsAuto() {
+		return 0
+	}
+	root := c.RootFontSize
+	if root <= 0 {
+		root = 16
+	}
+	switch l.Unit {
+	case "px":
+		return l.Val
+	case "pt":
+		return l.Val * 96 / 72
+	case "em":
+		return l.Val * c.FontSize
+	case "rem":
+		return l.Val * root
+	case "vw":
+		return l.Val * c.ViewportW / 100
+	case "vh":
+		return l.Val * c.ViewportH / 100
+	case "%":
+		return l.Val * c.ContainingW / 100
+	default:
+		return l.Val
+	}
+}
+
+// parseLength 解析 CSS 长度（含 em/rem/%/vw/vh/pt 与关键字）。
+func parseLength(s string) (Length, bool) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" {
+		return Length{}, false
+	}
+	if s == "auto" {
+		return AutoLength(), true
+	}
+	if s == "thin" {
+		return Px(1), true
+	}
+	if s == "medium" {
+		return Px(3), true
+	}
+	if s == "thick" {
+		return Px(5), true
+	}
+	if strings.HasSuffix(s, "px") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "px"), 64)
+		return Length{Val: v, Unit: "px"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "pt") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "pt"), 64)
+		return Length{Val: v, Unit: "pt"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "em") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "em"), 64)
+		return Length{Val: v, Unit: "em"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "rem") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "rem"), 64)
+		return Length{Val: v, Unit: "rem"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "vw") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "vw"), 64)
+		return Length{Val: v, Unit: "vw"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "vh") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "vh"), 64)
+		return Length{Val: v, Unit: "vh"}, err == nil && v >= 0
+	}
+	if strings.HasSuffix(s, "%") {
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
+		return Length{Val: v, Unit: "%"}, err == nil && v >= 0
+	}
+	if v, ok := parseCSSFloat(s); ok && v == 0 {
+		return Px(0), true
+	}
+	return Length{}, false
+}
+
+func parseCSSFloat(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+// Rect 是解析后的 margin / padding，顺序上右下左（像素）。
 type Rect struct{ Top, Right, Bottom, Left float64 }
+
+// Edges 是未完全解析的 margin / padding，顺序上右下左。
+type Edges struct{ Top, Right, Bottom, Left Length }
+
+// ZeroEdges 返回四条边均为 0 的 Edges。
+func ZeroEdges() Edges {
+	z := Px(0)
+	return Edges{z, z, z, z}
+}
+
+// Resolve 把 Edges 换算为像素矩形。
+func (e Edges) Resolve(c ResolveCtx) Rect {
+	return Rect{
+		Top:    e.Top.Resolve(c),
+		Right:  e.Right.Resolve(c),
+		Bottom: e.Bottom.Resolve(c),
+		Left:   e.Left.Resolve(c),
+	}
+}
+
+func parseEdges(vals []string) (Edges, bool) {
+	var ls []Length
+	for _, v := range vals {
+		l, ok := parseLength(v)
+		if !ok {
+			return Edges{}, false
+		}
+		ls = append(ls, l)
+	}
+	switch len(ls) {
+	case 1:
+		return Edges{ls[0], ls[0], ls[0], ls[0]}, true
+	case 2:
+		return Edges{ls[0], ls[1], ls[0], ls[1]}, true
+	case 3:
+		return Edges{ls[0], ls[1], ls[2], ls[1]}, true
+	case 4:
+		return Edges{ls[0], ls[1], ls[2], ls[3]}, true
+	default:
+		return Edges{}, false
+	}
+}
 
 // ComputedStyle 是布局与绘制所需的全部计算样式。
 type ComputedStyle struct {
@@ -86,27 +342,117 @@ type ComputedStyle struct {
 	BackgroundColor Color
 	FontSize        float64
 	FontWeight      int // 400 常规，700 粗体
-	Display         string // "block" | "inline" | "none"
-	Margin          Rect
-	Padding         Rect
-	LineHeight      float64
+	FontStyle       string // "normal" | "italic"
+	FontFamily      string // "sans-serif" | "monospace"
+	Display         string // "block" | "inline" | "inline-block" | "list-item" | "none"
+	Margin          Edges
+	Padding         Edges
+	Width           Length
+	Height          Length
+	MinWidth        Length
+	MaxWidth        Length
+	BoxSizing       string // "content-box" | "border-box"
+	BorderWidth     float64
+	BorderStyle     string
+	BorderColor     Color
+	BorderRadius    float64
+	LineHeight      float64 // 行高倍数
+	TextAlign       string // "left" | "center" | "right"
+	TextDecoration  string // "none" | "underline" | "line-through" | "overline"
+	WhiteSpace      string // "normal" | "nowrap" | "pre" | "pre-wrap"
+	VerticalAlign   string // "baseline" | "sub" | "super" | "top" | "middle"
+	Visibility      string // "visible" | "hidden"
+	Opacity         float64
+	ListStyle       string // "none" | "disc" | "circle" | "square" | "decimal" | ...
+
+	// CSS 2.1 Positioned Layout / Float（均非继承）
+	Position   string // "static" | "relative" | "absolute" | "fixed"
+	Top        Length
+	Right      Length
+	Bottom     Length
+	Left       Length
+	ZIndex     int
+	ZIndexAuto bool
+	Float      string // "none" | "left" | "right"
+	Clear      string // "none" | "left" | "right" | "both"
+
+	// CSS Flexible Box Layout Level 1（均非继承）
+	FlexDirection  string // "row" | "row-reverse" | "column" | "column-reverse"
+	FlexWrap       string // "nowrap" | "wrap" | "wrap-reverse"
+	JustifyContent string
+	AlignItems     string
+	AlignContent   string
+	AlignSelf      string // "auto" | 对齐关键字
+	FlexGrow       float64
+	FlexShrink     float64
+	FlexBasis      Length
+	Order          int
+	RowGap         Length
+	ColumnGap      Length
+
+	// CSS 2.1 §17 Tables（均非继承）
+	TableLayout    string // "auto" | "fixed"
+	BorderCollapse string // "separate" | "collapse"
+
+	// CSS 2.1 §11.1.1 Overflow（非继承）
+	Overflow string // "visible" | "hidden" | "auto" | "scroll"
 }
 
 // DefaultStyle 返回 UA 默认样式（继承属性在 compute 阶段填充）。
 func DefaultStyle() ComputedStyle {
 	return ComputedStyle{
-		Color:      Color{0, 0, 0, 1},
-		FontSize:   16,
-		FontWeight: 400,
-		Display:    "inline",
-		LineHeight: 1.2,
+		Color:          Color{0, 0, 0, 1},
+		BorderColor:    Color{0, 0, 0, 1},
+		FontSize:       16,
+		FontWeight:     400,
+		FontStyle:      "normal",
+		FontFamily:     "sans-serif",
+		Display:        "inline",
+		Margin:         ZeroEdges(),
+		Padding:        ZeroEdges(),
+		BoxSizing:      "content-box",
+		BorderStyle:    "none",
+		LineHeight:     1.2,
+		TextAlign:      "left",
+		TextDecoration: "none",
+		WhiteSpace:     "normal",
+		VerticalAlign:  "baseline",
+		Visibility:     "visible",
+		Opacity:        1,
+		ListStyle:      "disc",
+
+		Position:       "static",
+		Top:            AutoLength(),
+		Right:          AutoLength(),
+		Bottom:         AutoLength(),
+		Left:           AutoLength(),
+		ZIndexAuto:     true,
+		Float:          "none",
+		Clear:          "none",
+		TableLayout:    "auto",
+		BorderCollapse: "separate",
+		Overflow:       "visible",
+
+		FlexDirection:  "row",
+		FlexWrap:       "nowrap",
+		JustifyContent: "flex-start",
+		AlignItems:     "stretch",
+		AlignContent:   "stretch",
+		AlignSelf:      "auto",
+		FlexGrow:       0,
+		FlexShrink:     1,
+		FlexBasis:      AutoLength(),
+		Order:          0,
+		RowGap:         Px(0),
+		ColumnGap:      Px(0),
 	}
 }
 
 // Declaration 是单条 CSS 声明。
 type Declaration struct {
-	Property string
-	Value    string
+	Property  string
+	Value     string
+	Important bool
 }
 
 // Rule 是一条样式规则：selector + 声明列表。
@@ -118,7 +464,7 @@ type Rule struct {
 // ParseDeclarations 解析形如 "color: red; font-size: 24px" 的声明块。
 func ParseDeclarations(src string) []Declaration {
 	var out []Declaration
-	for _, part := range strings.Split(src, ";") {
+	for _, part := range splitSemicolons(src) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -127,11 +473,51 @@ func ParseDeclarations(src string) []Declaration {
 		if len(kv) != 2 {
 			continue
 		}
+		val := strings.TrimSpace(kv[1])
+		important := false
+		if strings.HasSuffix(strings.ToLower(val), "!important") {
+			important = true
+			val = strings.TrimSpace(val[:len(val)-len("!important")])
+		}
 		out = append(out, Declaration{
-			Property: strings.TrimSpace(strings.ToLower(kv[0])),
-			Value:    strings.TrimSpace(kv[1]),
+			Property:  strings.TrimSpace(strings.ToLower(kv[0])),
+			Value:     val,
+			Important: important,
 		})
 	}
+	return out
+}
+
+func splitSemicolons(s string) []string {
+	var out []string
+	depth := 0
+	quote := byte(0)
+	start := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if ch == quote && (i == 0 || s[i-1] != '\\') {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
 	return out
 }
 
@@ -149,7 +535,7 @@ func ParseStylesheet(src string) []Rule {
 			continue
 		}
 		body = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "}"))
-		for _, sel := range strings.Split(head, ",") {
+		for _, sel := range splitCommas(head) {
 			sel = strings.TrimSpace(sel)
 			if sel != "" {
 				rules = append(rules, Rule{Selector: sel, Decls: ParseDeclarations(body)})
@@ -157,6 +543,29 @@ func ParseStylesheet(src string) []Rule {
 		}
 	}
 	return rules
+}
+
+func splitCommas(s string) []string {
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[':
+			depth++
+		case ')', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
+	return out
 }
 
 func stripComments(s string) string {
@@ -195,98 +604,271 @@ func splitTopLevel(s string, open, close byte) []string {
 	return out
 }
 
-// Apply 把声明应用到样式上，返回是否识别了任何属性。
+// Apply 使用默认上下文把声明应用到样式上。
 func (s *ComputedStyle) Apply(decls []Declaration) {
+	s.ApplyWith(ResolveCtx{FontSize: s.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600, ContainingW: 800}, decls)
+}
+
+// ApplyWith 按给定上下文把声明应用到样式上。
+func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
+	ctx := c
 	for _, d := range decls {
+		v := strings.TrimSpace(d.Value)
 		switch d.Property {
 		case "color":
-			if c, ok := ParseColor(d.Value); ok {
-				s.Color = c
+			if col, ok := ParseColor(v); ok {
+				s.Color = col
 			}
 		case "background", "background-color":
-			if c, ok := ParseColor(d.Value); ok {
-				s.BackgroundColor = c
+			if v == "none" {
+				s.BackgroundColor = Color{}
+			} else if col, ok := ParseColor(v); ok {
+				s.BackgroundColor = col
 			}
 		case "font-size":
-			if v, ok := parseLength(d.Value); ok {
-				s.FontSize = v
+			if f, ok := parseFontSize(v, ctx); ok {
+				s.FontSize = f
+				ctx.FontSize = f
 			}
 		case "font-weight":
-			switch d.Value {
+			switch strings.ToLower(v) {
 			case "bold", "bolder":
 				s.FontWeight = 700
 			case "normal", "lighter":
 				s.FontWeight = 400
 			default:
-				if v, err := strconv.Atoi(d.Value); err == nil {
-					s.FontWeight = v
+				if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 1000 {
+					s.FontWeight = n
 				}
 			}
-		case "display":
-			switch d.Value {
-			case "block", "inline", "none", "inline-block":
-				s.Display = d.Value
+		case "font-style":
+			switch strings.ToLower(v) {
+			case "italic", "oblique":
+				s.FontStyle = "italic"
+			case "normal":
+				s.FontStyle = "normal"
 			}
-		case "margin":
-			s.Margin = parseBox(d.Value, s.Margin)
+		case "font-family":
+			low := strings.ToLower(v)
+			switch {
+			case strings.Contains(low, "mono"), strings.Contains(low, "courier"), strings.Contains(low, "consolas"):
+				s.FontFamily = "monospace"
+			default:
+				s.FontFamily = "sans-serif"
+			}
+		case "display":
+			switch strings.ToLower(v) {
+			case "block", "inline", "inline-block", "list-item", "none", "flex", "inline-flex":
+				s.Display = strings.ToLower(v)
+			}
+		case "visibility":
+			if strings.EqualFold(v, "hidden") || strings.EqualFold(v, "collapse") {
+				s.Visibility = "hidden"
+			} else if strings.EqualFold(v, "visible") {
+				s.Visibility = "visible"
+			}
+		case "opacity":
+			if a, ok := parseCSSFloat(v); ok {
+				s.Opacity = clamp01(a)
+			}
+		case "margin", "padding":
+			if e, ok := parseEdges(strings.Fields(v)); ok {
+				if d.Property == "margin" {
+					s.Margin = e
+				} else {
+					s.Padding = e
+				}
+			}
 		case "margin-top":
-			s.Margin.Top = parseLenOrZero(d.Value)
+			s.Margin.Top = parseLenOrZero(v)
 		case "margin-right":
-			s.Margin.Right = parseLenOrZero(d.Value)
+			s.Margin.Right = parseLenOrZero(v)
 		case "margin-bottom":
-			s.Margin.Bottom = parseLenOrZero(d.Value)
+			s.Margin.Bottom = parseLenOrZero(v)
 		case "margin-left":
-			s.Margin.Left = parseLenOrZero(d.Value)
-		case "padding":
-			s.Padding = parseBox(d.Value, s.Padding)
+			s.Margin.Left = parseLenOrZero(v)
 		case "padding-top":
-			s.Padding.Top = parseLenOrZero(d.Value)
+			s.Padding.Top = parseLenOrZero(v)
 		case "padding-right":
-			s.Padding.Right = parseLenOrZero(d.Value)
+			s.Padding.Right = parseLenOrZero(v)
 		case "padding-bottom":
-			s.Padding.Bottom = parseLenOrZero(d.Value)
+			s.Padding.Bottom = parseLenOrZero(v)
 		case "padding-left":
-			s.Padding.Left = parseLenOrZero(d.Value)
+			s.Padding.Left = parseLenOrZero(v)
+		case "width":
+			if l, ok := parseLength(v); ok {
+				s.Width = l
+			}
+		case "height":
+			if l, ok := parseLength(v); ok {
+				s.Height = l
+			}
+		case "min-width":
+			if l, ok := parseLength(v); ok {
+				s.MinWidth = l
+			}
+		case "max-width":
+			if l, ok := parseLength(v); ok {
+				s.MaxWidth = l
+			}
+		case "box-sizing":
+			if strings.EqualFold(v, "border-box") || strings.EqualFold(v, "content-box") {
+				s.BoxSizing = strings.ToLower(v)
+			}
+		case "border":
+			applyBorderShorthand(s, v)
+		case "border-width":
+			if l, ok := parseLength(strings.Fields(v)[0]); ok {
+				s.BorderWidth = l.Resolve(ctx)
+				if s.BorderStyle == "none" {
+					s.BorderStyle = "solid"
+				}
+			}
+		case "border-style":
+			if validBorderStyle(v) {
+				s.BorderStyle = v
+			}
+		case "border-color":
+			if col, ok := ParseColor(v); ok {
+				s.BorderColor = col
+			}
+		case "border-radius":
+			if l, ok := parseLength(strings.Fields(v)[0]); ok {
+				s.BorderRadius = l.Resolve(ctx)
+			}
+		case "table-layout":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "auto", "fixed":
+				s.TableLayout = strings.ToLower(strings.TrimSpace(v))
+			}
+		case "border-collapse":
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "separate", "collapse":
+				s.BorderCollapse = strings.ToLower(strings.TrimSpace(v))
+			}
 		case "line-height":
-			if v, err := strconv.ParseFloat(d.Value, 64); err == nil {
-				s.LineHeight = v
+			if strings.EqualFold(v, "normal") {
+				s.LineHeight = 1.2
+			} else if l, ok := parseLength(v); ok {
+				switch l.Unit {
+				case "px", "pt":
+					if s.FontSize > 0 {
+						s.LineHeight = l.Resolve(ctx) / s.FontSize
+					}
+				default:
+					if px := l.Resolve(ctx); px > 0 {
+						s.LineHeight = px / s.FontSize
+					}
+				}
+			} else if f, ok := parseCSSFloat(v); ok && f > 0 {
+				s.LineHeight = f
+			}
+		case "text-align":
+			switch strings.ToLower(v) {
+			case "left", "center", "right", "justify", "start", "end":
+				s.TextAlign = strings.ToLower(v)
+			}
+		case "text-decoration", "text-decoration-line":
+			low := strings.ToLower(v)
+			switch {
+			case strings.Contains(low, "line-through"):
+				s.TextDecoration = "line-through"
+			case strings.Contains(low, "underline"):
+				s.TextDecoration = "underline"
+			case strings.Contains(low, "overline"):
+				s.TextDecoration = "overline"
+			case low == "none":
+				s.TextDecoration = "none"
+			}
+		case "white-space":
+			switch strings.ToLower(v) {
+			case "normal", "nowrap", "pre", "pre-wrap", "pre-line":
+				s.WhiteSpace = strings.ToLower(v)
+			}
+		case "vertical-align":
+			switch strings.ToLower(v) {
+			case "baseline", "sub", "super", "top", "middle", "bottom":
+				s.VerticalAlign = strings.ToLower(v)
+			}
+		case "list-style", "list-style-type":
+			low := strings.ToLower(strings.Fields(v)[0])
+			if low == "none" || low == "disc" || low == "circle" || low == "square" ||
+				low == "decimal" || low == "lower-alpha" || low == "upper-alpha" ||
+				low == "lower-roman" || low == "upper-roman" {
+				s.ListStyle = low
 			}
 		}
+		applyP3Property(s, d.Property, v, ctx)
 	}
 }
 
-func parseLength(s string) (float64, bool) {
-	s = strings.TrimSpace(s)
-	if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "px"), 64); err == nil && v >= 0 {
-		return v, true
+func validBorderStyle(s string) bool {
+	switch strings.ToLower(s) {
+	case "none", "hidden", "solid", "dashed", "dotted", "double":
+		return true
+	}
+	return false
+}
+
+func applyBorderShorthand(s *ComputedStyle, v string) {
+	fields := strings.Fields(v)
+	if len(fields) == 0 {
+		return
+	}
+	for _, f := range fields {
+		low := strings.ToLower(f)
+		if validBorderStyle(low) {
+			s.BorderStyle = low
+			continue
+		}
+		if col, ok := ParseColor(f); ok {
+			s.BorderColor = col
+			continue
+		}
+		if l, ok := parseLength(f); ok {
+			s.BorderWidth = l.Resolve(ResolveCtx{FontSize: s.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600, ContainingW: 800})
+		}
+	}
+	if s.BorderWidth > 0 && s.BorderStyle == "none" {
+		s.BorderStyle = "solid"
+	}
+}
+
+func parseFontSize(v string, c ResolveCtx) (float64, bool) {
+	low := strings.ToLower(v)
+	switch low {
+	case "xx-small":
+		return 9, true
+	case "x-small":
+		return 10, true
+	case "small":
+		return 13, true
+	case "medium":
+		return 16, true
+	case "large":
+		return 18, true
+	case "x-large":
+		return 24, true
+	case "xx-large":
+		return 32, true
+	case "smaller":
+		return c.FontSize / 1.2, true
+	case "larger":
+		return c.FontSize * 1.2, true
+	}
+	if l, ok := parseLength(low); ok {
+		if l.Unit == "%" {
+			return c.FontSize * l.Val / 100, true
+		}
+		px := l.Resolve(ResolveCtx{FontSize: c.FontSize, RootFontSize: c.RootFontSize, ViewportW: c.ViewportW, ViewportH: c.ViewportH})
+		if px > 0 {
+			return px, true
+		}
 	}
 	return 0, false
 }
 
-func parseLenOrZero(s string) float64 {
-	v, _ := parseLength(s)
-	return v
-}
-
-// parseBox 解析 1~4 值的 margin/padding 简写。
-func parseBox(s string, base Rect) Rect {
-	parts := strings.Fields(s)
-	vals := make([]float64, 0, 4)
-	for _, p := range parts {
-		if v, ok := parseLength(p); ok {
-			vals = append(vals, v)
-		}
-	}
-	switch len(vals) {
-	case 1:
-		return Rect{vals[0], vals[0], vals[0], vals[0]}
-	case 2:
-		return Rect{vals[0], vals[1], vals[0], vals[1]}
-	case 3:
-		return Rect{vals[0], vals[1], vals[2], vals[1]}
-	case 4:
-		return Rect{vals[0], vals[1], vals[2], vals[3]}
-	default:
-		return base
-	}
+func parseLenOrZero(s string) Length {
+	l, _ := parseLength(s)
+	return l
 }

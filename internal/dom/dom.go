@@ -5,7 +5,9 @@ package dom
 import (
 	"io"
 	"strings"
+	"unicode"
 
+	"gobrowser/internal/canvas"
 	"golang.org/x/net/html"
 )
 
@@ -25,6 +27,12 @@ type Node struct {
 	Text     string            // 文本内容（已 trim）
 	Parent   *Node
 	Children []*Node
+
+	// Canvas 为 <canvas> 元素的 2D 绘图命令表面（非 canvas 元素为 nil）。
+	Canvas *canvas.Surface
+
+	// ScrollX / ScrollY 是 overflow 容器内容区的滚动偏移（像素）。
+	ScrollX, ScrollY float64
 
 	// htmlNode 保留原始 x/net/html 节点，供 cascadia 选择器匹配使用。
 	// 由 dom 包内部维护，对外只读暴露。
@@ -83,14 +91,19 @@ func ParseReader(r io.Reader) (*Document, error) {
 	return &Document{Root: build(root, nil)}, nil
 }
 
-// build 把 x/net/html 的树转换为本内核的精简 Node 树，丢弃注释与空白文本。
+// build 把 x/net/html 的树转换为本内核的精简 Node 树，丢弃注释与空文本。
 func build(hn *html.Node, parent *Node) *Node {
+	return buildWith(hn, parent, false)
+}
+
+// buildWith 在 pre/textarea 等元素内保留原始空白，其余位置折叠连续空白。
+func buildWith(hn *html.Node, parent *Node, preserveWS bool) *Node {
 	switch hn.Type {
 	case html.DocumentNode, html.DoctypeNode:
 		// 文档节点与 doctype 不产生 DOM 节点，直接下钻子节点
 		var last *Node
 		for c := hn.FirstChild; c != nil; c = c.NextSibling {
-			if n := build(c, parent); n != nil {
+			if n := buildWith(c, parent, preserveWS); n != nil {
 				last = n
 			}
 		}
@@ -106,14 +119,16 @@ func build(hn *html.Node, parent *Node) *Node {
 		for _, a := range hn.Attr {
 			n.Attr[strings.ToLower(a.Key)] = a.Val
 		}
+		childPreserve := preserveWS || n.Tag == "pre" || n.Tag == "textarea" ||
+			n.Tag == "listing" || n.Tag == "plaintext" || n.Tag == "style" || n.Tag == "script"
 		for c := hn.FirstChild; c != nil; c = c.NextSibling {
-			if child := build(c, n); child != nil {
+			if child := buildWith(c, n, childPreserve); child != nil {
 				n.Children = append(n.Children, child)
 			}
 		}
 		return n
 	case html.TextNode:
-		text := strings.TrimSpace(hn.Data)
+		text := normalizeText(hn.Data, preserveWS)
 		if text == "" {
 			return nil
 		}
@@ -121,6 +136,38 @@ func build(hn *html.Node, parent *Node) *Node {
 	default:
 		return nil
 	}
+}
+
+// normalizeText 折叠连续空白为单个空格，并保留行内元素边界处的空格。
+func normalizeText(s string, preserve bool) string {
+	if preserve {
+		return strings.ReplaceAll(s, "\r\n", "\n")
+	}
+	var b strings.Builder
+	pendingSpace := false
+	leadingSpace := len(s) > 0 && unicode.IsSpace(rune(s[0]))
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace {
+			b.WriteByte(' ')
+			pendingSpace = false
+		}
+		b.WriteRune(r)
+	}
+	if pendingSpace {
+		b.WriteByte(' ')
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	out := b.String()
+	if leadingSpace && out[0] != ' ' {
+		return " " + out
+	}
+	return out
 }
 
 // Walk 深度优先遍历整棵树，对每个节点调用 fn。
@@ -133,6 +180,11 @@ func (d *Document) Walk(fn func(*Node)) {
 
 func walk(n *Node, fn func(*Node)) {
 	fn(n)
+	// HTML <template> 的内容属于独立的 content 片段，不参与主文档的
+	// 选择器查询、样式表收集与脚本执行；访问 template 节点本身后停止递归。
+	if n.Type == ElementNode && n.Tag == "template" {
+		return
+	}
 	for _, c := range n.Children {
 		walk(c, fn)
 	}

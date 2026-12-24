@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P4 外链脚本与定时器</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  #status { font-size: 20px; color: #0a7d3a; }
+</style>
+<script src="p4_script.js"></script>
+</head>
+<body>
+  <h1>外链脚本与 window.setTimeout</h1>
+  <p id="status">等待外链脚本...</p>
+  <script>
+    setTimeout(function () {
+      document.getElementById('status').style.color = '#c01c28';
+    }, 200);
+  </script>
+</body>
+</html>

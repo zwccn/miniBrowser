@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>miniBrowser - Forms &amp; Events</title>
+<style>
+  body { font-family: sans-serif; color: #222; }
+  h2 { color: #1a6dbb; }
+  label { display: inline-block; width: 110px; }
+  input:hover, button:hover, select:hover, textarea:hover { border-color: #1a6dbb; }
+  button:active { background: #d0e4ff; }
+  input:focus, textarea:focus, select:focus { border-color: #0a7d3a; }
+  #status { color: #0a7d3a; font-size: 14px; }
+</style>
+</head>
+<body>
+  <h2>HTML 5.2 Forms &amp; Events</h2>
+  <form id="f1">
+    <p><label>Name</label><input id="name" type="text" value="Ada" placeholder="Your name"></p>
+    <p><label>Password</label><input type="password" value="secret"></p>
+    <p><label>Subscribe</label><input id="sub" type="checkbox" checked> Email updates</p>
+    <p><label>Plan</label>
+       <input type="radio" name="plan" value="free" checked> Free
+       <input type="radio" name="plan" value="pro"> Pro</p>
+    <p><label>Bio</label><textarea rows="3">Hello from miniBrowser.</textarea></p>
+    <p><label>Country</label>
+       <select id="country">
+         <option value="cn" selected>China</option>
+         <option value="us">United States</option>
+       </select></p>
+    <p><label></label>
+       <button id="go" type="submit">Submit</button>
+       <input type="reset" value="Reset">
+       <button id="ping" type="button">Ping</button></p>
+  </form>
+  <p id="status">waiting for events...</p>
+  <script>
+    var log = [];
+    document.getElementById('go').addEventListener('click', function(e) {
+      log.push('go-click');
+    });
+    document.getElementById('f1').addEventListener('submit', function(e) {
+      e.preventDefault();
+      log.push('submit');
+      document.getElementById('status').textContent =
+        'submitted: ' + document.getElementById('name').value + ' / ' + log.join(',');
+    });
+    document.getElementById('ping').addEventListener('click', function(e) {
+      document.getElementById('status').textContent =
+        'clicked ' + e.currentTarget.tagName + ' at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY);
+    });
+  </script>
+</body>
+</html>

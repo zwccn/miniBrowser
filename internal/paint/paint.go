@@ -1,7 +1,11 @@
-// Package paint 把布局树转换为与具体图形库无关的绘制指令列表。
+// Package paint 把布局树转换为与具体图形库无关的绘制指令。
 package paint
 
 import (
+	"image"
+	"sort"
+
+	"gobrowser/internal/canvas"
 	"gobrowser/internal/css"
 	"gobrowser/internal/layout"
 )
@@ -15,55 +19,344 @@ type CommandKind uint8
 const (
 	CmdRect CommandKind = iota
 	CmdText
+	CmdLine
+	CmdBorder
+	CmdImage
+	CmdControl
+	CmdCanvas
 )
 
 // Command 是一条绘制指令。
 type Command struct {
-	Kind     CommandKind
-	Rect     Rect
-	Text     string
-	Color    css.Color
-	FontSize float64
-	Bold     bool
+	Kind      CommandKind
+	Rect      Rect
+	Text      string
+	Color     css.Color
+	FontSize  float64
+	Bold      bool
+	Italic    bool
+	Mono      bool
+	Opacity   float64
+	LineWidth float64
+	Radius    float64
+	Image     image.Image
+	Canvas    *canvas.Surface
+	Control   layout.ControlKind
+	Checked   bool
+	Focused   bool
+	ZIndex    int   // 所属 stacking context 的 z-index
+	PaintOrder int  // 同 z-index 时的文档序
+	SubOrder  int   // 0=背景/边框，1=负 z-index 后代，2=常规内容
+	Clip      *Rect // 祖先 overflow 裁剪区（nil 表示不裁剪）
 }
 
 // Build 遍历布局树，生成绘制指令。
-// 背景先于文本，父先于子，保证绘制顺序正确。
+// 按 (z-index, 文档序, 层级) 稳定排序，保证定位元素与负层级正确叠放。
 func Build(root *layout.Box) []Command {
 	var cmds []Command
 	if root == nil {
 		return cmds
 	}
-	visit(root, &cmds)
+	visit(root, &cmds, 1, nil)
+	sort.SliceStable(cmds, func(i, j int) bool {
+		if cmds[i].ZIndex != cmds[j].ZIndex {
+			return cmds[i].ZIndex < cmds[j].ZIndex
+		}
+		if cmds[i].PaintOrder != cmds[j].PaintOrder {
+			return cmds[i].PaintOrder < cmds[j].PaintOrder
+		}
+		return cmds[i].SubOrder < cmds[j].SubOrder
+	})
 	return cmds
 }
 
-func visit(b *layout.Box, cmds *[]Command) {
-	// 背景色（含 padding 区）
-	if b.Style.BackgroundColor.A > 0 {
+func withOpacity(c css.Color, opacity float64) css.Color {
+	c.A *= opacity
+	if c.A < 0 {
+		c.A = 0
+	}
+	if c.A > 1 {
+		c.A = 1
+	}
+	return c
+}
+
+func visit(b *layout.Box, cmds *[]Command, parentOpacity float64, parentClip *Rect) {
+	if b == nil || b.Style.Visibility == "hidden" {
+		return
+	}
+	opacity := parentOpacity * b.Style.Opacity
+	if opacity < 0 {
+		opacity = 0
+	}
+	if opacity > 1 {
+		opacity = 1
+	}
+	z, order, sub := b.StackZ, b.PaintOrder, 2
+	// 负 z-index 的 stacking context 应绘制在建立它的祖先背景之上、
+	// 祖先常规流内容之下（CSS 2.1 Appendix E）。
+	if z < 0 {
+		if p := nearestStackParent(b); p != nil {
+			z, order = p.StackZ, p.PaintOrder
+		} else {
+			z, order = 0, 0
+		}
+		sub = 1
+	}
+	bgSub, fgSub := 0, sub
+	if sub == 1 {
+		bgSub = 1
+	}
+
+	// 模态对话框遮罩：盖住此前所有绘制内容，但位于对话框自身之下。
+	if b.Backdrop != nil {
 		*cmds = append(*cmds, Command{
-			Kind: CmdRect,
+			Kind:       CmdRect,
+			Rect:       Rect{X: b.Backdrop.X, Y: b.Backdrop.Y, W: b.Backdrop.W, H: b.Backdrop.H},
+			Color:      css.Color{R: 0, G: 0, B: 0, A: 0.25},
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   -1,
+		})
+	}
+
+	// 背景色（含 padding 与 border 区）
+	bg := withOpacity(b.Style.BackgroundColor, opacity)
+	if bg.A > 0 {
+		bgRect := Rect{
+			X: b.Rect.X - b.Padding.Left - b.BorderWidth,
+			Y: b.Rect.Y - b.Padding.Top - b.BorderWidth,
+			W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth*2,
+			H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2,
+		}
+		if b.CollapseMode {
+			bgRect = Rect{X: b.CollapseRect.X, Y: b.CollapseRect.Y, W: b.CollapseRect.W, H: b.CollapseRect.H}
+		}
+		*cmds = append(*cmds, Command{
+			Kind:       CmdRect,
+			Rect:       bgRect,
+			Color:      bg,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   bgSub,
+		})
+	}
+	// 折叠边框（CSS 2.1 §17.6.2）：按冲突消解后的样式逐边绘制矩形条
+	if b.CollapseMode && opacity > 0 {
+		r := b.CollapseRect
+		for i, edge := range b.CollapseBorders {
+			if !edge.Draw || edge.Width <= 0 {
+				continue
+			}
+			var er Rect
+			switch i {
+			case 0: // top
+				er = Rect{X: r.X, Y: r.Y, W: r.W, H: edge.Width}
+			case 1: // right
+				er = Rect{X: r.X + r.W - edge.Width, Y: r.Y, W: edge.Width, H: r.H}
+			case 2: // bottom
+				er = Rect{X: r.X, Y: r.Y + r.H - edge.Width, W: r.W, H: edge.Width}
+			case 3: // left
+				er = Rect{X: r.X, Y: r.Y, W: edge.Width, H: r.H}
+			}
+			*cmds = append(*cmds, Command{
+				Kind:       CmdRect,
+				Rect:       er,
+				Color:      withOpacity(edge.Color, opacity),
+				Opacity:    opacity,
+				ZIndex:     z,
+				PaintOrder: order,
+				SubOrder:   bgSub,
+			})
+		}
+	} else if b.BorderWidth > 0 && b.Style.BorderStyle != "none" && opacity > 0 {
+		*cmds = append(*cmds, Command{
+			Kind: CmdBorder,
 			Rect: Rect{
-				X: b.Rect.X - b.Style.Padding.Left,
-				Y: b.Rect.Y - b.Style.Padding.Top,
-				W: b.Rect.W + b.Style.Padding.Left + b.Style.Padding.Right,
-				H: b.Rect.H + b.Style.Padding.Top + b.Style.Padding.Bottom,
+				X: b.Rect.X - b.Padding.Left - b.BorderWidth/2,
+				Y: b.Rect.Y - b.Padding.Top - b.BorderWidth/2,
+				W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth,
+				H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth,
 			},
-			Color: b.Style.BackgroundColor,
+			Color:      withOpacity(b.Style.BorderColor, opacity),
+			LineWidth:  b.BorderWidth,
+			Radius:     b.BorderRadius,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   bgSub,
 		})
 	}
-	// 文本节点：y 为基线上方偏移，采用 top-left 近似
-	if b.Text != "" && b.Style.Color.A > 0 {
+	// 替换元素图片
+	if b.Image != nil && opacity > 0 {
 		*cmds = append(*cmds, Command{
-			Kind:     CmdText,
-			Rect:     Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
-			Text:     b.Text,
-			Color:    b.Style.Color,
-			FontSize: b.Style.FontSize,
-			Bold:     b.Style.FontWeight >= 600,
+			Kind:       CmdImage,
+			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Image:      b.Image,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
 		})
 	}
-	for _, c := range b.Children {
-		visit(c, cmds)
+	// <canvas> 2D 绘图表面
+	if b.Canvas != nil && opacity > 0 {
+		*cmds = append(*cmds, Command{
+			Kind:       CmdCanvas,
+			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Canvas:     b.Canvas,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
+		})
 	}
+	// 表单控件：背景与边框已由通用逻辑生成，此处绘制控件内部视觉。
+	if b.Control != layout.ControlNone && opacity > 0 {
+		checked, focused := false, false
+		if b.Node != nil {
+			_, checked = b.Node.Attr["checked"]
+			_, focused = b.Node.Attr[css.FocusAttr]
+		}
+		*cmds = append(*cmds, Command{
+			Kind:       CmdControl,
+			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Text:       b.ControlText,
+			Color:      withOpacity(b.Style.Color, opacity),
+			FontSize:   b.Style.FontSize,
+			Bold:       b.Style.FontWeight >= 600,
+			Italic:     b.Style.FontStyle == "italic",
+			Mono:       b.Style.FontFamily == "monospace",
+			Opacity:    opacity,
+			Control:    b.Control,
+			Checked:    checked,
+			Focused:    focused,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
+		})
+		return
+	}
+	// 列表项标记
+	if b.MarkerText != "" {
+		*cmds = append(*cmds, Command{
+			Kind:       CmdText,
+			Rect:       Rect{X: b.MarkerX, Y: b.MarkerY, W: b.Style.FontSize * 2, H: b.Style.FontSize * b.Style.LineHeight},
+			Text:       b.MarkerText,
+			Color:      withOpacity(b.Style.Color, opacity),
+			FontSize:   b.Style.FontSize,
+			Bold:       b.Style.FontWeight >= 600,
+			Italic:     b.Style.FontStyle == "italic",
+			Mono:       b.Style.FontFamily == "monospace",
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
+		})
+	}
+	// 文本节点
+	if b.Text != "" && b.Style.Color.A > 0 {
+		col := withOpacity(b.Style.Color, opacity)
+		*cmds = append(*cmds, Command{
+			Kind:       CmdText,
+			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Text:       b.Text,
+			Color:      col,
+			FontSize:   b.Style.FontSize,
+			Bold:       b.Style.FontWeight >= 600,
+			Italic:     b.Style.FontStyle == "italic",
+			Mono:       b.Style.FontFamily == "monospace",
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   fgSub,
+		})
+		appendDecoration(cmds, b, col, opacity, z, order, fgSub)
+	}
+	childStart := len(*cmds)
+	for _, c := range b.Children {
+		visit(c, cmds, opacity, parentClip)
+	}
+	// 容器自身的 overflow 裁剪与滚动偏移只作用于后代命令，保留自身背景/边框完整。
+	clip := parentClip
+	if b.Clip != nil {
+		clip = intersectClip(parentClip, &Rect{X: b.Clip.X, Y: b.Clip.Y, W: b.Clip.W, H: b.Clip.H})
+	}
+	if clip != nil || b.ScrollX != 0 || b.ScrollY != 0 {
+		for i := childStart; i < len(*cmds); i++ {
+			cmd := &(*cmds)[i]
+			cmd.Rect.X -= b.ScrollX
+			cmd.Rect.Y -= b.ScrollY
+			cmd.Clip = clip
+		}
+	}
+}
+
+func intersectClip(a, b *Rect) *Rect {
+	if a == nil {
+		cp := *b
+		return &cp
+	}
+	x := mathMax(a.X, b.X)
+	y := mathMax(a.Y, b.Y)
+	r := mathMin(a.X+a.W, b.X+b.W)
+	bottom := mathMin(a.Y+a.H, b.Y+b.H)
+	return &Rect{X: x, Y: y, W: mathMax(0, r-x), H: mathMax(0, bottom-y)}
+}
+
+func mathMax(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func mathMin(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func appendDecoration(cmds *[]Command, b *layout.Box, col css.Color, opacity float64, z, order, sub int) {
+	deco := b.Style.TextDecoration
+	if deco == "none" || b.Text == "" {
+		return
+	}
+	thick := b.Style.FontSize * 0.06
+	if thick < 1 {
+		thick = 1
+	}
+	var y float64
+	switch deco {
+	case "underline":
+		y = b.Rect.Y + b.Style.FontSize*0.98
+	case "line-through":
+		y = b.Rect.Y + b.Style.FontSize*0.52
+	case "overline":
+		y = b.Rect.Y + b.Style.FontSize*0.12
+	default:
+		return
+	}
+	*cmds = append(*cmds, Command{
+		Kind:       CmdLine,
+		Rect:       Rect{X: b.Rect.X, Y: y, W: b.Rect.W, H: thick},
+		Color:      col,
+		LineWidth:  thick,
+		Opacity:    opacity,
+		ZIndex:     z,
+		PaintOrder: order,
+		SubOrder:   sub,
+	})
+}
+
+// nearestStackParent 返回 b 所属负层级上下文的建立者（最近的 StackZ 不同的祖先）。
+func nearestStackParent(b *layout.Box) *layout.Box {
+	for p := b.Parent; p != nil; p = p.Parent {
+		if p.StackZ != b.StackZ {
+			return p
+		}
+	}
+	return nil
 }

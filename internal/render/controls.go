@@ -1,0 +1,85 @@
+package render
+
+import (
+	"strings"
+
+	"github.com/gogpu/gg"
+	"github.com/gogpu/gg/text"
+	"gobrowser/internal/layout"
+	"gobrowser/internal/paint"
+)
+
+// drawControl 绘制表单控件内部视觉（背景与边框由通用 CmdRect/CmdBorder 完成）。
+func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
+	r := cmd.Rect
+	face := fonts.FaceStyled(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono)
+	switch cmd.Control {
+	case layout.ControlCheckbox:
+		if cmd.Checked {
+			cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+			cc.SetLineWidth(2)
+			cc.DrawLine(r.X+2, r.Y+r.H*0.5, r.X+r.W*0.42, r.Y+r.H*0.82)
+			cc.DrawLine(r.X+r.W*0.42, r.Y+r.H*0.82, r.X+r.W-1, r.Y+r.H*0.18)
+			_ = cc.Stroke()
+		}
+	case layout.ControlRadio:
+		if cmd.Checked {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			rad := r.H*0.32
+			if rad < 2 {
+				rad = 2
+			}
+			cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+			cc.DrawCircle(cx, cy, rad)
+			_ = cc.Fill()
+		}
+	case layout.ControlButton:
+		w, h := text.Measure(cmd.Text, face)
+		tx := r.X + (r.W-w)/2
+		ty := r.Y + (r.H-h)/2 + h*0.85
+		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+		cc.SetFont(face)
+		cc.DrawString(cmd.Text, tx, ty)
+	case layout.ControlText, layout.ControlPassword, layout.ControlTextarea, layout.ControlSelect:
+		cc.SetFont(face)
+		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+		lines := strings.Split(cmd.Text, "\n")
+		lineH := cmd.FontSize * 1.2
+		if lineH <= 0 {
+			lineH = 16
+		}
+		var lastW float64
+		for i, line := range lines {
+			ly := r.Y + lineH*0.85 + float64(i)*lineH
+			w, _ := text.Measure(line, face)
+			cc.DrawString(line, r.X, ly)
+			if i == len(lines)-1 {
+				lastW = w
+			}
+		}
+		switch cmd.Control {
+		case layout.ControlSelect:
+			// 右侧下拉箭头
+			ax, ay := r.X+r.W-10, r.Y+r.H/2-2
+			cc.SetLineWidth(1.5)
+			cc.DrawLine(ax, ay, ax+8, ay)
+			cc.DrawLine(ax+8, ay, ax+4, ay+5)
+			cc.DrawLine(ax+4, ay+5, ax, ay)
+			_ = cc.Stroke()
+		case layout.ControlText, layout.ControlPassword, layout.ControlTextarea:
+			if cmd.Focused {
+				cy := r.Y + lineH*0.85 + float64(len(lines)-1)*lineH
+				cc.SetLineWidth(1)
+				cc.DrawLine(r.X+lastW+1, cy-lineH*0.72, r.X+lastW+1, cy+2)
+				_ = cc.Stroke()
+			}
+		}
+	}
+
+	if cmd.Focused && cmd.Control != layout.ControlCheckbox && cmd.Control != layout.ControlRadio {
+		cc.SetRGBA(0.2, 0.52, 0.92, 0.65*cmd.Opacity)
+		cc.SetLineWidth(1)
+		cc.DrawRectangle(r.X-3, r.Y-3, r.W+6, r.H+6)
+		_ = cc.Stroke()
+	}
+}

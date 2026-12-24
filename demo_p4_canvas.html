@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P4 Canvas 2D 子集</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  canvas { border: 1px solid #888; }
+</style>
+</head>
+<body>
+  <h1>Canvas 2D 子集</h1>
+  <canvas id="c" width="420" height="220">您的浏览器不支持 canvas</canvas>
+  <script>
+    var ctx = document.getElementById('c').getContext('2d');
+    ctx.fillStyle = '#e8f0fe';
+    ctx.fillRect(0, 0, 420, 220);
+
+    ctx.fillStyle = '#1a73e8';
+    ctx.fillRect(20, 20, 120, 70);
+    ctx.strokeStyle = '#c01c28';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(20, 20, 120, 70);
+
+    ctx.beginPath();
+    ctx.arc(280, 75, 48, 0, 6.2832);
+    ctx.fillStyle = 'rgba(34, 160, 80, 0.75)';
+    ctx.fill();
+    ctx.strokeStyle = '#0a7d3a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(20, 160);
+    ctx.lineTo(140, 120);
+    ctx.lineTo(240, 195);
+    ctx.strokeStyle = '#8e44ad';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillStyle = '#222222';
+    ctx.fillText('Canvas 中文 2D', 20, 198);
+  </script>
+</body>
+</html>

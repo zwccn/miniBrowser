@@ -1,10 +1,19 @@
-// Package base 是基础服务层：网络加载、媒体接口等与内核无关的通用能力。
+// Package base 是基础服务层：网络加载、图片解码、媒体接口等与内核无关的通用能力。
 package base
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -13,9 +22,41 @@ type Loader interface {
 	Fetch(url string) ([]byte, error)
 }
 
+// ImageLoader 负责把资源解码为图片。
+type ImageLoader interface {
+	FetchImage(ref string) (image.Image, error)
+}
+
+// ResolveURL 按 base 解析相对资源引用；base 为 URL 或本地文件路径。
+func ResolveURL(base, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if base == "" || ref == "" {
+		return ref
+	}
+	if strings.Contains(ref, "://") || strings.HasPrefix(ref, "data:") || filepath.IsAbs(ref) {
+		return ref
+	}
+	if strings.HasPrefix(base, "http://") || strings.HasPrefix(base, "https://") {
+		b, err := url.Parse(base)
+		if err != nil {
+			return ref
+		}
+		r, err := url.Parse(ref)
+		if err != nil {
+			return ref
+		}
+		return b.ResolveReference(r).String()
+	}
+	if strings.HasPrefix(ref, "/") && strings.HasPrefix(base, "http") {
+		return ref
+	}
+	return filepath.ToSlash(filepath.Join(filepath.Dir(base), ref))
+}
+
 // HTTPLoader 是基于 net/http 的默认加载器。
 type HTTPLoader struct {
 	Client *http.Client
+	Base   string // 页面 URL，用于解析相对资源
 }
 
 // NewHTTPLoader 创建带超时的 HTTP 加载器。
@@ -26,18 +67,69 @@ func NewHTTPLoader() *HTTPLoader {
 }
 
 // Fetch 获取 URL 内容，非 2xx 状态码返回错误。
-func (l *HTTPLoader) Fetch(url string) ([]byte, error) {
+func (l *HTTPLoader) Fetch(ref string) ([]byte, error) {
+	target := ResolveURL(l.Base, ref)
 	client := l.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Get(url)
+	resp, err := client.Get(target)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", url, err)
+		return nil, fmt.Errorf("fetch %s: %w", target, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fetch %s: HTTP %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("fetch %s: HTTP %d", target, resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20)) // 限制 16 MiB
+}
+
+// FetchImage 从 HTTP(S) 加载并解码图片。
+func (l *HTTPLoader) FetchImage(ref string) (image.Image, error) {
+	data, err := l.Fetch(ref)
+	if err != nil {
+		return nil, err
+	}
+	return decodeImage(data)
+}
+
+// FileLoader 从本地文件系统加载页面与资源。
+type FileLoader struct {
+	Dir string // 页面所在目录
+}
+
+// NewFileLoader 创建本地文件加载器。
+func NewFileLoader(dir string) *FileLoader { return &FileLoader{Dir: dir} }
+
+// Fetch 读取本地文件。
+func (l *FileLoader) Fetch(ref string) ([]byte, error) {
+	target := l.resolve(ref)
+	return os.ReadFile(target)
+}
+
+// FetchImage 解码本地图片文件。
+func (l *FileLoader) FetchImage(ref string) (image.Image, error) {
+	data, err := l.Fetch(ref)
+	if err != nil {
+		return nil, err
+	}
+	return decodeImage(data)
+}
+
+func (l *FileLoader) resolve(ref string) string {
+	if filepath.IsAbs(ref) {
+		return ref
+	}
+	if l.Dir == "" {
+		return ref
+	}
+	return filepath.Join(l.Dir, ref)
+}
+
+func decodeImage(data []byte) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("decode image: %w", err)
+	}
+	return img, nil
 }

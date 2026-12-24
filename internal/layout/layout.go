@@ -1,8 +1,16 @@
-// Package layout 实现精简的盒模型布局引擎。
-// 通过 Measurer 接口向渲染层索取文本度量，避免依赖具体图形库。
+// Package layout 实现盒模型布局引擎。
+// 通过 Measurer / StyledMeasurer 接口向渲染层索取文本度量，避免依赖具体图形库。
 package layout
 
 import (
+	"fmt"
+	"image"
+	"math"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"gobrowser/internal/canvas"
 	"gobrowser/internal/css"
 	"gobrowser/internal/dom"
 )
@@ -12,24 +20,95 @@ type Measurer interface {
 	MeasureText(s string, fontSize float64, fontWeight int) (w, h float64)
 }
 
+// StyledMeasurer 是可选接口，支持斜体与等宽字体的精确度量。
+type StyledMeasurer interface {
+	MeasureTextStyled(s string, fontSize float64, fontWeight int, italic, mono bool) (w, h float64)
+}
+
+// ImageProvider 是可选接口，为 <img> 提供图片与固有尺寸。
+type ImageProvider interface {
+	LoadImage(src string) (img image.Image, w, h float64, ok bool)
+}
+
 // Rect 是绝对坐标矩形（相对视口左上角）。
 type Rect struct {
 	X, Y, W, H float64
 }
 
+// ControlKind 标识表单控件类型（替换元素，不参与常规子节点流）。
+type ControlKind uint8
+
+const (
+	ControlNone ControlKind = iota
+	ControlText
+	ControlPassword
+	ControlButton
+	ControlCheckbox
+	ControlRadio
+	ControlTextarea
+	ControlSelect
+)
+
 // Box 是渲染树节点，一个 DOM 节点对应一个 Box。
 type Box struct {
-	Node     *dom.Node
-	Style    css.ComputedStyle
-	Rect     Rect // 内容盒的绝对坐标与尺寸
-	Text     string // 仅文本节点有值
-	Children []*Box
-	Display  string // "block" | "inline" | "none"
+	Node         *dom.Node
+	Parent       *Box // 父 Box，供事件冒泡与命中测试向上回溯
+	Style        css.ComputedStyle
+	Rect         Rect // 内容盒的绝对坐标与尺寸
+	Margin       css.Rect
+	Padding      css.Rect
+	BorderWidth  float64
+	BorderRadius float64
+	Text         string // 仅文本节点有值
+	Children     []*Box
+	Display      string // "block" | "inline" | "inline-block" | "list-item" | "none"
+	MarkerText   string // 列表项标记
+	MarkerX      float64
+	MarkerY      float64
+	Image        image.Image // <img> 替换元素图片
+	ImageAlt     string      // 图片加载失败时的替代文本
+	Control      ControlKind // 表单控件类型
+	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
+	PaintOrder   int         // 文档序，供 paint 在同 z-index 时稳定排序
+	StackZ       int         // 所属 stacking context 的 z-index（简化模型）
+	StaticX      float64     // 静态流位置（absolute 的 auto 偏移回退）
+	StaticY      float64
+	IsFlexItem   bool
+	Modal        bool             // showModal() 打开的 <dialog>
+	Backdrop     *Rect            // 模态遮罩区域（由布局阶段填充）
+	Canvas       *canvas.Surface  // <canvas> 2D 绘图表面
+
+	// CSS 2.1 §17.6.2 折叠边框模型的单元格边框（上/右/下/左）
+	CollapseMode    bool
+	CollapseRect    Rect         // 单元格外框（网格交叉点围成的矩形）
+	CollapseBorders [4]BorderEdge
+
+	// CSS 2.1 §11.1.1 Overflow 裁剪与滚动偏移
+	Clip             *Rect // padding box 裁剪区（nil 表示不裁剪）
+	ScrollX, ScrollY float64
+}
+
+// BorderEdge 是折叠边框模型中单条已消解冲突的边框。
+type BorderEdge struct {
+	Width    float64
+	Color    css.Color
+	Priority int // 3=cell, 2=row, 1=table
+	Draw     bool
 }
 
 // Engine 持有布局依赖。
 type Engine struct {
 	Measurer Measurer
+	Images   ImageProvider
+}
+
+// layoutSession 保存单次 Layout 的会话状态，避免把可变状态放在 Engine 上。
+type layoutSession struct {
+	*Engine
+	viewportW, viewportH float64
+	positioned           []*Box // 绝对/固定定位盒，常规流结束后统一摆放
+	sticky               []*Box // sticky 盒，在常规流结束后按视口/约束矩形调整
+	paintOrder           int
 }
 
 // Layout 从 DOM 树与 ComputedStyle 生成渲染树（Box 树）。
@@ -37,92 +116,672 @@ func (e *Engine) Layout(doc *dom.Document, styles map[*dom.Node]css.ComputedStyl
 	if doc == nil || doc.Root == nil {
 		return nil
 	}
-	root := e.buildBox(doc.Root, styles)
+	s := &layoutSession{Engine: e, viewportW: viewportW, viewportH: viewportH}
+	root := s.buildBox(doc.Root, styles, nil, 0)
 	if root == nil {
 		return nil
 	}
-	// 自顶向下计算绝对坐标
-	e.layoutBox(root, 0, 0, viewportW)
+	ctx := css.ResolveCtx{FontSize: 16, RootFontSize: 16, ViewportW: viewportW, ViewportH: viewportH, ContainingW: viewportW}
+	s.layoutBox(root, 0, 0, viewportW, viewportH, ctx)
+	s.layoutPositioned(root, ctx)
 	return root
 }
 
 // buildBox 把 DOM 树映射为 Box 树，跳过 display:none 的节点。
-func (e *Engine) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedStyle) *Box {
+func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedStyle, parent *Box, stackZ int) *Box {
 	style := styles[n]
 	if style.Display == "none" {
 		return nil
 	}
+	z := stackZ
+	if style.Position != "static" && !style.ZIndexAuto {
+		z = style.ZIndex
+	} else if style.Position == "sticky" {
+		// sticky 在 z-index:auto 时仍应绘制于普通流内容之上（CSS 2.1 Appendix E）
+		z = 1
+	}
+	_, modalAttr := n.Attr["data-gb-modal"]
+	modal := n.Type == dom.ElementNode && n.Tag == "dialog" && modalAttr
+	if modal {
+		z = math.MaxInt32 / 2
+		style.Position = "fixed"
+	}
+	s.paintOrder++
 	b := &Box{
-		Node:    n,
-		Style:   style,
-		Display: style.Display,
+		Node:       n,
+		Parent:     parent,
+		Style:      style,
+		Display:    style.Display,
+		PaintOrder: s.paintOrder,
+		StackZ:     z,
+		Modal:      modal,
+		ScrollX:    n.ScrollX,
+		ScrollY:    n.ScrollY,
 	}
 	if n.Type == dom.TextNode {
 		b.Text = n.Text
 		return b
 	}
+	if ctrl, text := controlInfo(n); ctrl != ControlNone {
+		b.Control, b.ControlText = ctrl, text
+		return b
+	}
+	if n.Tag == "canvas" {
+		if n.Canvas == nil {
+			w, h := canvasAttrSize(n)
+			n.Canvas = canvas.New(w, h)
+		}
+		b.Canvas = n.Canvas
+		return b // 后备内容在支持 canvas 时不渲染
+	}
 	for _, c := range n.Children {
-		if cb := e.buildBox(c, styles); cb != nil {
+		if cb := s.buildBox(c, styles, b, z); cb != nil {
 			b.Children = append(b.Children, cb)
 		}
 	}
 	return b
 }
 
-// flowCtx 是块级流布局的游标。
+// flowCtx 是块级流与行内流共用的布局游标。
 type flowCtx struct {
 	x, y       float64 // 当前内容区起点（绝对坐标）
 	contentW   float64 // 父内容盒宽度
 	inlineX    float64 // 当前行内游标 x
 	inlineY    float64 // 当前行内基线 y
 	inlineMaxH float64 // 当前行最大高度
+	lineBoxes  []*Box  // 当前行已定位的原子盒（文本或 inline-block）
+	wrappers   []*Box  // 当前行的行内包装盒（用于对齐后重算包围盒）
+	viewportH  float64
+	ctx        css.ResolveCtx
+	align      string // text-align
+	floats     *floatContext
+
+	prevBottomMargin float64 // 上一个块级子节点的下外边距（用于折叠）
+	canCollapse      bool    // 当前容器是否允许与相邻子节点折叠
 }
 
-// layoutBox 计算以 (originX, originY) 为内容起点、可用宽 availW 的 Box 子树布局。
-func (e *Engine) layoutBox(b *Box, originX, originY, availW float64) {
-	// 内容盒起点 = 父内容起点 + margin + padding
-	x := originX + b.Style.Margin.Left + b.Style.Padding.Left
-	y := originY + b.Style.Margin.Top + b.Style.Padding.Top
-	contentW := availW - b.Style.Margin.Left - b.Style.Margin.Right -
-		b.Style.Padding.Left - b.Style.Padding.Right
+// lineBounds 返回当前行在浮动避让后的可用左右边界（绝对坐标）。
+func (fc *flowCtx) lineBounds() (float64, float64) {
+	if fc.floats == nil {
+		return fc.x, fc.x + fc.contentW
+	}
+	y := fc.y + fc.inlineMaxH*0.5
+	l, r := fc.floats.insetsAt(y)
+	left := fc.x + l
+	right := fc.x + fc.contentW - r
+	if right < left {
+		right = left
+	}
+	return left, right
+}
+
+// layoutBox 计算外层盒（margin/border/padding/width）并布局其内容。
+func (s *layoutSession) layoutBox(b *Box, originX, originY, availW, viewportH float64, ctx css.ResolveCtx) {
+	childCtx := ctx
+	childCtx.ContainingW = availW
+	mar := b.Style.Margin.Resolve(childCtx)
+	pad := b.Style.Padding.Resolve(childCtx)
+	bw := b.Style.BorderWidth
+	b.Margin = mar
+	b.Padding = pad
+	b.BorderWidth = bw
+	b.BorderRadius = b.Style.BorderRadius
+
+	outerX := originX + mar.Left
+	outerY := originY + mar.Top
+	outerW := availW - mar.Left - mar.Right
+	if b.Canvas != nil && b.Style.Width.IsAuto() {
+		outerW = float64(b.Canvas.Width) + pad.Left + pad.Right + bw*2
+		if outerW > availW-mar.Left-mar.Right {
+			outerW = availW - mar.Left - mar.Right
+		}
+	}
+	if !b.Style.Width.IsAuto() {
+		w := b.Style.Width.Resolve(childCtx)
+		if b.Style.BoxSizing == "border-box" {
+			outerW = w
+		} else {
+			outerW = w + pad.Left + pad.Right + bw*2
+		}
+		if outerW > availW-mar.Left-mar.Right {
+			outerW = availW - mar.Left - mar.Right
+		}
+	}
+	if !b.Style.MaxWidth.IsAuto() {
+		maxW := b.Style.MaxWidth.Resolve(childCtx)
+		if b.Style.BoxSizing == "border-box" {
+			if maxW < outerW {
+				outerW = maxW
+			}
+		} else if maxW+pad.Left+pad.Right+bw*2 < outerW {
+			outerW = maxW + pad.Left + pad.Right + bw*2
+		}
+	}
+	if !b.Style.MinWidth.IsAuto() {
+		minW := b.Style.MinWidth.Resolve(childCtx)
+		if b.Style.BoxSizing == "border-box" {
+			if minW > outerW {
+				outerW = minW
+			}
+		} else if minW+pad.Left+pad.Right+bw*2 > outerW {
+			outerW = minW + pad.Left + pad.Right + bw*2
+		}
+	}
+	if outerW < 0 {
+		outerW = 0
+	}
+	contentX := outerX + bw + pad.Left
+	contentY := outerY + bw + pad.Top
+	contentW := outerW - pad.Left - pad.Right - bw*2
 	if contentW < 0 {
 		contentW = 0
 	}
+	s.layoutBoxContent(b, contentX, contentY, contentW, viewportH, ctx, 0)
+}
 
-	if b.Node != nil && b.Node.Type == dom.TextNode {
-		w, h := e.measure(b.Text, b.Style)
-		b.Rect = Rect{X: x, Y: y, W: w, H: h}
+// layoutBoxContent 在已知内容盒位置与宽度的前提下布局子节点，并确定内容盒高度。
+// forcedH > 0 时强制内容高度（用于绝对定位与 Flex 交叉轴 stretch）。
+func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, viewportH float64, ctx css.ResolveCtx, forcedH float64) {
+	defer s.applyOverflowClip(b)
+	defer s.applyRelativeOffset(b)
+	fc := &flowCtx{
+		x: contentX, y: contentY, contentW: contentW,
+		inlineX: contentX, inlineY: contentY,
+		viewportH: viewportH,
+		ctx:       css.ResolveCtx{FontSize: b.Style.FontSize, RootFontSize: ctx.RootFontSize, ViewportW: ctx.ViewportW, ViewportH: viewportH, ContainingW: contentW},
+		align:     b.Style.TextAlign,
+		floats:    newFloatContext(contentX, contentX+contentW),
+		canCollapse: b.Style.BorderWidth == 0 && b.Padding.Top == 0 &&
+			b.Padding.Bottom == 0 && b.Style.BorderStyle == "none",
+	}
+	b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: 0}
+
+	// 替换元素 <img>：按固有尺寸与属性/CSS 宽高计算显示尺寸
+	if b.Node != nil && b.Node.Tag == "img" {
+		s.applyImage(b, contentX, contentY, contentW, fc.ctx)
+		if forcedH > 0 {
+			b.Rect.H = forcedH
+		}
 		return
 	}
 
-	// 块级盒子：高度由子节点累积
-	fc := &flowCtx{x: x, y: y, contentW: contentW, inlineX: x, inlineY: y}
+	// 表格：CSS 2.1 §17 fixed 布局子集（支持 colspan/rowspan）
+	if b.Display == "table" {
+		s.layoutTable(b, contentX, contentY, contentW, viewportH, ctx, forcedH)
+		return
+	}
+
+	// 替换元素 <canvas>：固有尺寸取 width/height 属性，CSS 宽高可覆盖
+	if b.Canvas != nil {
+		h := float64(b.Canvas.Height)
+		if !b.Style.Height.IsAuto() {
+			h = b.Style.Height.Resolve(fc.ctx)
+		}
+		if forcedH > 0 {
+			h = forcedH
+		}
+		b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: h}
+		return
+	}
+
+	// 列表项标记
+	if b.Display == "list-item" && b.Style.ListStyle != "none" {
+		b.MarkerText = s.listMarker(b, fc.ctx)
+		b.MarkerX = contentX - 20
+		b.MarkerY = contentY
+	}
+
+	// Flex 容器走独立的格式化上下文
+	if b.Display == "flex" || b.Display == "inline-flex" {
+		s.layoutFlex(b, contentX, contentY, contentW, viewportH, fc.ctx, forcedH)
+		return
+	}
+
+	var laidOut []*Box
 	for _, c := range b.Children {
-		if c.Display == "block" {
+		// absolute / fixed：脱离常规流，记录静态位置后由定位阶段统一摆放
+		if c.Style.Position == "absolute" || c.Style.Position == "fixed" {
 			flushInline(fc)
-			// 块级子节点占据父内容盒整行，其自身 margin/padding 由递归内部处理
-			e.layoutBox(c, x, fc.y, contentW)
-			fc.y += c.totalHeight()
-		} else {
-			// 行内盒子：先测尺寸，放行内流，超宽则换行
-			w, h := e.inlineSize(c)
-			if fc.inlineX > fc.x && fc.inlineX+w > fc.x+contentW {
+			c.StaticX, c.StaticY = fc.x, fc.y
+			s.positioned = append(s.positioned, c)
+			laidOut = append(laidOut, c)
+			continue
+		}
+		if c.Style.Clear != "none" {
+			if ny := fc.floats.clearBottom(fc.y, c.Style.Clear); ny > fc.y {
 				flushInline(fc)
-			}
-			e.layoutBox(c, fc.inlineX, fc.inlineY, w)
-			fc.inlineX += w
-			if h > fc.inlineMaxH {
-				fc.inlineMaxH = h
+				fc.y = ny
 			}
 		}
+		if c.Style.Float == "left" || c.Style.Float == "right" {
+			flushInline(fc)
+			s.layoutFloat(c, fc)
+			laidOut = append(laidOut, c)
+			continue
+		}
+		if c.Display == "block" || c.Display == "list-item" || c.Display == "flex" || c.Display == "table" {
+			flushInline(fc)
+			insetL, insetR := fc.floats.insetsAt(fc.y)
+			avail := contentW - insetL - insetR
+			if avail <= 0 {
+				fc.y = fc.floats.bottom(fc.y)
+				insetL, insetR = 0, 0
+				avail = contentW
+			}
+			topMargin := c.Style.Margin.Top.Resolve(fc.ctx)
+			if insetL == 0 && insetR == 0 && fc.prevBottomMargin > 0 && topMargin > 0 && fc.canCollapse {
+				fc.y -= math.Min(fc.prevBottomMargin, topMargin)
+			}
+			s.layoutBox(c, fc.x+insetL, fc.y, avail, viewportH, fc.ctx)
+			fc.y += c.totalHeight()
+			fc.inlineX, fc.inlineY = fc.x, fc.y
+			if insetL == 0 && insetR == 0 && fc.canCollapse {
+				fc.prevBottomMargin = c.Margin.Bottom
+			} else {
+				fc.prevBottomMargin = 0
+			}
+			laidOut = append(laidOut, c)
+			continue
+		}
+		fc.prevBottomMargin = 0
+		switch {
+		case c.Node != nil && c.Node.Type == dom.TextNode:
+			laidOut = append(laidOut, s.layoutTextInline(c, fc)...)
+		case c.Display == "inline-block":
+			s.layoutInlineBlock(c, fc)
+			laidOut = append(laidOut, c)
+		case c.Node != nil && c.Node.Tag == "br":
+			flushInline(fc)
+			fc.y += c.Style.FontSize * c.Style.LineHeight
+			laidOut = append(laidOut, c)
+		default:
+			s.layoutInlineChildren(c, fc)
+			laidOut = append(laidOut, c)
+		}
 	}
+	b.Children = laidOut
 	flushInline(fc)
 
-	contentH := fc.y - y
-	b.Rect = Rect{X: x, Y: y, W: contentW, H: contentH}
+	contentH := fc.y - contentY
+	// 包含内部浮动（clearfix 近似，见整体设计.md P3 说明）
+	if bottom := fc.floats.bottom(contentY); bottom-contentY > contentH {
+		contentH = bottom - contentY
+	}
+	if !b.Style.Height.IsAuto() {
+		h := b.Style.Height.Resolve(fc.ctx)
+		// overflow != visible 建立格式化上下文，显式高度严格生效并裁剪溢出内容
+		if b.Style.Overflow != "visible" || h > contentH {
+			contentH = h
+		}
+	}
+	if forcedH > 0 {
+		contentH = forcedH
+	}
+	if contentH < 0 {
+		contentH = 0
+	}
+	b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: contentH}
+}
+
+func fcResolve(b *Box, ctx css.ResolveCtx) css.ResolveCtx {
+	return css.ResolveCtx{FontSize: b.Style.FontSize, RootFontSize: ctx.RootFontSize, ViewportW: ctx.ViewportW, ViewportH: ctx.ViewportH, ContainingW: ctx.ContainingW}
+}
+
+// layoutInlineChildren 让行内元素的内容直接参与父级行内流。
+func (s *layoutSession) layoutInlineChildren(b *Box, fc *flowCtx) {
+	fc.wrappers = append(fc.wrappers, b)
+	var laidOut []*Box
+	for _, c := range b.Children {
+		if c.Style.Position == "absolute" || c.Style.Position == "fixed" {
+			flushInline(fc)
+			c.StaticX, c.StaticY = fc.inlineX, fc.inlineY
+			s.positioned = append(s.positioned, c)
+			laidOut = append(laidOut, c)
+			continue
+		}
+		switch {
+		case c.Style.Float == "left" || c.Style.Float == "right":
+			flushInline(fc)
+			s.layoutFloat(c, fc)
+			laidOut = append(laidOut, c)
+		case c.Display == "inline-flex":
+			s.layoutInlineBlock(c, fc)
+			laidOut = append(laidOut, c)
+		case c.Node != nil && c.Node.Type == dom.TextNode:
+			laidOut = append(laidOut, s.layoutTextInline(c, fc)...)
+		case c.Display == "inline-block":
+			s.layoutInlineBlock(c, fc)
+			laidOut = append(laidOut, c)
+		case c.Node != nil && c.Node.Tag == "br":
+			flushInline(fc)
+			fc.y += c.Style.FontSize * c.Style.LineHeight
+			laidOut = append(laidOut, c)
+		case c.Display == "block" || c.Display == "list-item" || c.Display == "flex":
+			flushInline(fc)
+			s.layoutBox(c, fc.x, fc.y, fc.contentW, fc.viewportH, fc.ctx)
+			fc.y += c.totalHeight()
+			fc.inlineX, fc.inlineY = fc.x, fc.y
+			laidOut = append(laidOut, c)
+		default:
+			s.layoutInlineChildren(c, fc)
+			laidOut = append(laidOut, c)
+		}
+	}
+	b.Children = laidOut
+}
+
+// imageSize 计算 <img> 的显示宽高，支持 HTML 属性、CSS 宽高、等比缩放与可用宽度限制。
+func (e *Engine) imageSize(b *Box, availW float64, ctx css.ResolveCtx) (w, h float64, img image.Image, ok bool) {
+	if e.Images == nil || b.Node == nil {
+		return 0, 0, nil, false
+	}
+	var iw, ih float64
+	img, iw, ih, ok = e.Images.LoadImage(b.Node.AttrValue("src"))
+	if ok {
+		w, h = iw, ih
+	}
+	attrW := b.Node.AttrValue("width")
+	attrH := b.Node.AttrValue("height")
+	wSpecified := !b.Style.Width.IsAuto() || attrW != ""
+	hSpecified := !b.Style.Height.IsAuto() || attrH != ""
+	if !b.Style.Width.IsAuto() {
+		w = b.Style.Width.Resolve(ctx)
+	} else if v, err := strconv.ParseFloat(attrW, 64); err == nil && v > 0 {
+		w = v
+	}
+	if !b.Style.Height.IsAuto() {
+		h = b.Style.Height.Resolve(ctx)
+	} else if v, err := strconv.ParseFloat(attrH, 64); err == nil && v > 0 {
+		h = v
+	}
+	if ok && iw > 0 && ih > 0 {
+		if wSpecified && !hSpecified && w > 0 {
+			h = w * ih / iw
+		} else if !wSpecified && hSpecified && h > 0 {
+			w = h * iw / ih
+		}
+	}
+	if availW > 0 && w > availW {
+		if ok && ih > 0 && w > 0 {
+			h = h * availW / w
+		}
+		w = availW
+	}
+	return w, h, img, ok
+}
+
+func (e *Engine) applyImage(b *Box, x, y, availW float64, ctx css.ResolveCtx) {
+	w, h, img, ok := e.imageSize(b, availW, ctx)
+	b.Image = img
+	if !ok {
+		b.ImageAlt = b.Node.AttrValue("alt")
+		b.Text = b.ImageAlt
+		w, h = e.measure(b.ImageAlt, b.Style)
+	}
+	b.Rect = Rect{X: x, Y: y, W: w, H: h}
+}
+
+func (s *layoutSession) layoutInlineBlock(b *Box, fc *flowCtx) {
+	left, right := fc.lineBounds()
+	if fc.inlineX < left {
+		fc.inlineX = left
+	}
+	avail := right - fc.inlineX
+	if avail <= 0 {
+		flushInline(fc)
+		left, right = fc.lineBounds()
+		fc.inlineX = left
+		avail = right - left
+	}
+	var desired float64
+	if b.Node != nil && b.Node.Tag == "img" {
+		w, _, _, _ := s.imageSize(b, avail, fc.ctx)
+		pad := b.Style.Padding.Resolve(fc.ctx)
+		mar := b.Style.Margin.Resolve(fc.ctx)
+		desired = w + pad.Left + pad.Right + mar.Left + mar.Right + b.Style.BorderWidth*2
+	} else if b.Canvas != nil {
+		pad := b.Style.Padding.Resolve(fc.ctx)
+		mar := b.Style.Margin.Resolve(fc.ctx)
+		desired = float64(b.Canvas.Width) + pad.Left + pad.Right + mar.Left + mar.Right + b.Style.BorderWidth*2
+	} else if !b.Style.Width.IsAuto() {
+		pad := b.Style.Padding.Resolve(fc.ctx)
+		desired = b.Style.Width.Resolve(fc.ctx)
+		if b.Style.BoxSizing != "border-box" {
+			desired += pad.Left + pad.Right + b.Style.BorderWidth*2
+		}
+		mar := b.Style.Margin.Resolve(fc.ctx)
+		desired += mar.Left + mar.Right
+	} else if b.Control == ControlButton {
+		pad := b.Style.Padding.Resolve(fc.ctx)
+		mar := b.Style.Margin.Resolve(fc.ctx)
+		w, _ := s.measure(b.ControlText, b.Style)
+		desired = w + pad.Left + pad.Right + mar.Left + mar.Right + b.Style.BorderWidth*2
+	} else {
+		desired, _ = s.inlineSize(b)
+		pad := b.Style.Padding.Resolve(fc.ctx)
+		mar := b.Style.Margin.Resolve(fc.ctx)
+		desired += pad.Left + pad.Right + mar.Left + mar.Right + b.Style.BorderWidth*2
+	}
+	if desired > avail {
+		desired = avail
+	}
+	if desired < 0 {
+		desired = 0
+	}
+	s.layoutBox(b, fc.inlineX, fc.inlineY, desired, fc.viewportH, fc.ctx)
+	fc.lineBoxes = append(fc.lineBoxes, b)
+	fc.inlineX += b.outerWidth()
+	if h := b.totalHeight(); h > fc.inlineMaxH {
+		fc.inlineMaxH = h
+	}
+}
+
+// layoutTextInline 把文本按可用宽度断行并放入行内流，返回本节点生成的文本盒列表。
+func (s *layoutSession) layoutTextInline(tb *Box, fc *flowCtx) []*Box {
+	if tb.Text == "" {
+		return nil
+	}
+	lineH := tb.Style.FontSize * tb.Style.LineHeight
+	if lineH <= 0 {
+		lineH = tb.Style.FontSize * 1.2
+	}
+	preserve := tb.Style.WhiteSpace == "pre" || tb.Style.WhiteSpace == "pre-wrap"
+	nowrap := tb.Style.WhiteSpace == "nowrap" || tb.Style.WhiteSpace == "pre"
+	left, right := fc.lineBounds()
+	if !preserve && strings.TrimSpace(tb.Text) == "" && fc.inlineX <= left {
+		return nil
+	}
+
+	var pieces []*Box
+	if tb.Style.WhiteSpace == "pre" {
+		lines := strings.Split(tb.Text, "\n")
+		for i, line := range lines {
+			if i > 0 {
+				flushInline(fc)
+			}
+			if line == "" {
+				flushInline(fc)
+				fc.y += lineH
+				continue
+			}
+			if p := s.placeTextPiece(tb, line, fc, lineH, len(pieces) == 0); p != nil {
+				pieces = append(pieces, p)
+			}
+		}
+		return pieces
+	}
+
+	chunks := splitTextChunks(tb.Text, preserve)
+	var pending string
+	emitPending := func() {
+		if pending == "" {
+			return
+		}
+		if p := s.placeTextPiece(tb, pending, fc, lineH, len(pieces) == 0); p != nil {
+			pieces = append(pieces, p)
+		}
+		pending = ""
+	}
+	for _, chunk := range chunks {
+		left, right = fc.lineBounds()
+		if fc.inlineX < left {
+			fc.inlineX = left
+		}
+		if !preserve && strings.TrimSpace(chunk) == "" && fc.inlineX <= left && pending == "" {
+			continue
+		}
+		avail := right - fc.inlineX
+		pendingW, _ := s.measure(pending, tb.Style)
+		chunkW, _ := s.measure(chunk, tb.Style)
+		if !nowrap && pending != "" && pendingW+chunkW > avail+0.5 {
+			emitPending()
+			flushInline(fc)
+			left, right = fc.lineBounds()
+			fc.inlineX = left
+			avail = right - left
+			chunkW, _ = s.measure(chunk, tb.Style)
+		}
+		if !nowrap && chunkW > avail+0.5 {
+			// 单个词/连续汉字超宽：按 rune 拆分
+			emitPending()
+			for _, piece := range splitLongChunk(chunk, avail, tb.Style, s.Engine) {
+				if len(pieces) > 0 {
+					flushInline(fc)
+					left, right = fc.lineBounds()
+					fc.inlineX = left
+				}
+				if p := s.placeTextPiece(tb, piece, fc, lineH, len(pieces) == 0); p != nil {
+					pieces = append(pieces, p)
+				}
+			}
+			continue
+		}
+		pending += chunk
+	}
+	emitPending()
+	return pieces
+}
+
+func (s *layoutSession) placeTextPiece(tb *Box, text string, fc *flowCtx, lineH float64, reuse bool) *Box {
+	if text == "" {
+		return nil
+	}
+	w, h := s.measure(text, tb.Style)
+	left, right := fc.lineBounds()
+	if fc.inlineX < left {
+		fc.inlineX = left
+	}
+	if !reuse && fc.inlineX > left && fc.inlineX+w > right {
+		flushInline(fc)
+		left, right = fc.lineBounds()
+		fc.inlineX = left
+	}
+	y := fc.inlineY + (lineH-h)/2
+	switch tb.Style.VerticalAlign {
+	case "sub":
+		y += tb.Style.FontSize * 0.35
+	case "super":
+		y -= tb.Style.FontSize * 0.35
+	}
+	piece := tb
+	if !reuse {
+		piece = &Box{
+			Node: tb.Node, Style: tb.Style, Display: tb.Display,
+			Text:       text,
+			PaintOrder: tb.PaintOrder,
+			StackZ:     tb.StackZ,
+		}
+	}
+	piece.Text = text
+	piece.Rect = Rect{X: fc.inlineX, Y: y, W: w, H: h}
+	fc.inlineX += w
+	fc.lineBoxes = append(fc.lineBoxes, piece)
+	if h > fc.inlineMaxH {
+		fc.inlineMaxH = h
+	}
+	return piece
+}
+
+// splitTextChunks 按空白边界切分文本，空白保留在前一个词尾。
+func splitTextChunks(s string, preserve bool) []string {
+	var out []string
+	var cur strings.Builder
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if preserve {
+				cur.WriteRune(r)
+				continue
+			}
+			cur.WriteByte(' ')
+			out = append(out, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// splitLongChunk 把超宽单词按 rune 拆成适配行宽的多段。
+func splitLongChunk(chunk string, avail float64, st css.ComputedStyle, e *Engine) []string {
+	var out []string
+	var cur strings.Builder
+	for _, r := range chunk {
+		cur.WriteRune(r)
+		w, _ := e.measure(cur.String(), st)
+		if w > avail && cur.Len() > 1 {
+			runes := []rune(cur.String())
+			last := string(runes[:len(runes)-1])
+			out = append(out, last)
+			cur.Reset()
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func flushInline(fc *flowCtx) {
+	// 行内对齐：调整本行原子盒的 x 坐标
+	if len(fc.lineBoxes) > 0 && (fc.ctx.FontSize > 0) {
+		align := "left"
+		if boxAlign := currentAlign(fc); boxAlign != "" {
+			align = boxAlign
+		}
+		if align == "center" || align == "right" {
+			minX, maxX := math.Inf(1), math.Inf(-1)
+			for _, b := range fc.lineBoxes {
+				if b.Rect.X < minX {
+					minX = b.Rect.X
+				}
+				if b.Rect.X+b.Rect.W > maxX {
+					maxX = b.Rect.X + b.Rect.W
+				}
+			}
+			left, right := fc.lineBounds()
+			used := maxX - minX
+			if avail := right - left; used < avail {
+				shift := left + avail - used - minX
+				if align == "center" {
+					shift = left + (avail-used)/2 - minX
+				}
+				for _, b := range fc.lineBoxes {
+					b.Rect.X += shift
+				}
+			}
+		}
+	}
+	// 重算行内包装盒的包围矩形
+	for _, w := range fc.wrappers {
+		updateInlineRect(w)
+	}
+	fc.lineBoxes = nil
+	fc.wrappers = nil
 	if fc.inlineMaxH > 0 {
 		fc.y += fc.inlineMaxH
 		fc.inlineMaxH = 0
@@ -131,7 +790,37 @@ func flushInline(fc *flowCtx) {
 	fc.inlineY = fc.y
 }
 
-// inlineSize 预估行内盒的宽度（供换行判断）。
+// currentAlign 通过流式上下文暂存的样式获取 text-align（由 layoutBlock 设置）。
+func currentAlign(fc *flowCtx) string { return fc.align }
+
+func updateInlineRect(b *Box) {
+	if len(b.Children) == 0 {
+		return
+	}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for _, c := range b.Children {
+		if c.Rect.W == 0 && c.Rect.H == 0 && len(c.Children) == 0 {
+			continue
+		}
+		if c.Rect.X < minX {
+			minX = c.Rect.X
+		}
+		if c.Rect.Y < minY {
+			minY = c.Rect.Y
+		}
+		if c.Rect.X+c.Rect.W > maxX {
+			maxX = c.Rect.X + c.Rect.W
+		}
+		if c.Rect.Y+c.Rect.H > maxY {
+			maxY = c.Rect.Y + c.Rect.H
+		}
+	}
+	if minX < math.Inf(1) {
+		b.Rect = Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+	}
+}
+
 func (e *Engine) inlineSize(b *Box) (float64, float64) {
 	if b.Node != nil && b.Node.Type == dom.TextNode {
 		return e.measure(b.Text, b.Style)
@@ -151,14 +840,114 @@ func (e *Engine) inlineSize(b *Box) (float64, float64) {
 }
 
 func (e *Engine) measure(s string, st css.ComputedStyle) (float64, float64) {
+	if sm, ok := e.Measurer.(StyledMeasurer); ok {
+		return sm.MeasureTextStyled(s, st.FontSize, st.FontWeight, st.FontStyle == "italic", st.FontFamily == "monospace")
+	}
 	if e.Measurer == nil {
 		return float64(len(s)) * st.FontSize * 0.5, st.FontSize * st.LineHeight
 	}
 	return e.Measurer.MeasureText(s, st.FontSize, st.FontWeight)
 }
 
+func (b *Box) outerWidth() float64 {
+	return b.Rect.W + b.Margin.Left + b.Margin.Right + b.Padding.Left + b.Padding.Right + b.BorderWidth*2
+}
+
 func (b *Box) totalHeight() float64 {
-	return b.Style.Margin.Top + b.Style.Padding.Top +
+	return b.Margin.Top + b.Padding.Top + b.BorderWidth +
 		b.Rect.H +
-		b.Style.Padding.Bottom + b.Style.Margin.Bottom
+		b.Padding.Bottom + b.BorderWidth + b.Margin.Bottom
+}
+
+func (e *Engine) listMarker(b *Box, ctx css.ResolveCtx) string {
+	style := b.Style.ListStyle
+	if style == "none" {
+		return ""
+	}
+	// <summary> 的展开/折叠指示符（WHATWG HTML §4.11.1 UA 样式）
+	if b.Node != nil && b.Node.Type == dom.ElementNode && b.Node.Tag == "summary" {
+		for p := b.Node.Parent; p != nil; p = p.Parent {
+			if p.Type == dom.ElementNode && p.Tag == "details" {
+				if _, open := p.Attr["open"]; open {
+					return "▼"
+				}
+				return "►"
+			}
+		}
+	}
+	idx := 1
+	if b.Node != nil && b.Node.Parent != nil {
+		for _, sib := range b.Node.Parent.Children {
+			if sib == b.Node {
+				break
+			}
+			if sib.Type == dom.ElementNode && sib.Tag == "li" {
+				idx++
+			}
+		}
+	}
+	switch style {
+	case "disc":
+		return "•"
+	case "circle":
+		return "○"
+	case "square":
+		return "▪"
+	case "decimal":
+		return fmt.Sprintf("%d.", idx)
+	case "lower-alpha":
+		return lowerAlpha(idx) + "."
+	case "upper-alpha":
+		return strings.ToUpper(lowerAlpha(idx)) + "."
+	case "lower-roman":
+		return lowerRoman(idx) + "."
+	case "upper-roman":
+		return strings.ToUpper(lowerRoman(idx)) + "."
+	default:
+		return "•"
+	}
+}
+
+func lowerAlpha(n int) string {
+	var s string
+	for n > 0 {
+		n--
+		s = string(rune('a'+n%26)) + s
+		n /= 26
+	}
+	if s == "" {
+		return "a"
+	}
+	return s
+}
+
+func lowerRoman(n int) string {
+	table := []struct {
+		v int
+		s string
+	}{{1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"}, {90, "xc"},
+		{50, "l"}, {40, "xl"}, {10, "x"}, {9, "ix"}, {5, "v"}, {4, "iv"}, {1, "i"}}
+	var b strings.Builder
+	for _, t := range table {
+		for n >= t.v {
+			b.WriteString(t.s)
+			n -= t.v
+		}
+	}
+	return b.String()
+}
+
+func canvasAttrSize(n *dom.Node) (int, int) {
+	w, h := 300, 150
+	if raw := n.AttrValue("width"); raw != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
+			w = v
+		}
+	}
+	if raw := n.AttrValue("height"); raw != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v > 0 {
+			h = v
+		}
+	}
+	return w, h
 }

@@ -1,0 +1,86 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-size: 14px; }
+  h2 { font-size: 18px; margin: 14px 0 6px 0; color: #1a3b6e; }
+  .box { border: 1px solid #999999; padding: 8px; background: #f7f7f7; }
+
+  /* 1. relative / absolute / z-index */
+  .stage { position: relative; height: 90px; border: 1px solid #444444; background: #ffffff; }
+  .rel { position: relative; left: 20px; top: 10px; background: #d6e8ff; padding: 4px; }
+  .watermark { position: absolute; left: 8px; top: 8px; z-index: -1; font-size: 40px; color: #dddddd; }
+  .overlay { position: absolute; right: 10px; top: 10px; z-index: 10;
+             background: #e74c3c; color: #ffffff; padding: 6px 10px; }
+  .bottom-right { position: absolute; right: 10px; bottom: 10px; z-index: 5;
+                  background: #2ecc71; color: #ffffff; padding: 4px 8px; }
+  .fixed-badge { position: fixed; right: 12px; top: 10px; z-index: 20;
+                 background: #34495e; color: #ffffff; padding: 5px 10px; }
+
+  /* 2. float + clear */
+  .float-left { float: left; width: 110px; height: 64px; margin: 0 10px 4px 0;
+                background: #f5b041; border: 1px solid #b9770e; padding: 4px; }
+  .float-right { float: right; width: 90px; height: 50px; margin: 0 0 4px 10px;
+                 background: #aed6f1; border: 1px solid #2874a6; padding: 4px; }
+  .clear { clear: both; background: #e8daef; padding: 4px; }
+
+  /* 3. flex row */
+  .flex-row { display: flex; flex-direction: row; height: 70px; border: 1px solid #666666;
+              justify-content: space-between; align-items: center; gap: 8px; padding: 6px; }
+  .flex-row .item { background: #a9dfbf; border: 1px solid #1e8449; padding: 4px; }
+  .grow { flex: 1; background: #f9e79f !important; }
+
+  /* 4. flex wrap + column + order */
+  .flex-wrap { display: flex; flex-wrap: wrap; gap: 6px; width: 360px; border: 1px solid #666666; padding: 6px; }
+  .flex-wrap .item { width: 100px; height: 26px; background: #d2b4de; border: 1px solid #7d3c98; }
+  .flex-wrap .first { order: -1; background: #f5b7b1; }
+
+  .flex-col { display: flex; flex-direction: column; gap: 6px; height: 130px;
+              border: 1px solid #666666; padding: 6px; justify-content: flex-end; align-items: flex-start; }
+  .flex-col .item { background: #abebc6; border: 1px solid #1e8449; padding: 2px 8px; }
+  .flex-col .wide { width: 200px; }
+</style>
+</head>
+<body>
+<h2>1. Positioned Layout &amp; z-index</h2>
+<div class="stage">
+  <div class="watermark">BG</div>
+  <div class="rel">relative (+20,+10)</div>
+  <div class="overlay">z-index 10</div>
+  <div class="bottom-right">bottom-right</div>
+</div>
+
+<h2>2. Float &amp; Clear</h2>
+<div class="box">
+  <div class="float-left">Float Left</div>
+  <div class="float-right">Float Right</div>
+  <p>Text wraps around the left and right floated boxes. The quick brown fox jumps over the lazy dog.
+  More words to demonstrate that inline text flows in the remaining space between floats and then continues
+  below the taller float once there is no room left on the line.</p>
+  <div class="clear">clear: both element below both floats</div>
+</div>
+
+<h2>3. Flexbox Row (space-between, center, grow)</h2>
+<div class="flex-row">
+  <div class="item">Alpha</div>
+  <div class="item grow">flex: 1 (grows)</div>
+  <div class="item">Omega</div>
+</div>
+
+<h2>4. Flexbox Wrap / Order / Column</h2>
+<div class="flex-wrap">
+  <div class="item">A</div>
+  <div class="item first">B (order -1)</div>
+  <div class="item">C</div>
+  <div class="item">D</div>
+  <div class="item">E</div>
+</div>
+<div class="flex-col">
+  <div class="item wide">Column item 1 (width 200)</div>
+  <div class="item">Column item 2</div>
+  <div class="item">Column item 3</div>
+</div>
+<div class="fixed-badge">FIXED</div>
+</body>
+</html>

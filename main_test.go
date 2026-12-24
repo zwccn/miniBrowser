@@ -124,7 +124,7 @@ func TestDivAndInlineStyle(t *testing.T) {
 	checkNoInheritedBox = func(b *layout.Box) {
 		if b.Node != nil && b.Node.Type == dom.TextNode {
 			s := b.Style
-			if s.Margin.Top != 0 || s.Margin.Left != 0 || s.Padding.Top != 0 || s.Padding.Left != 0 {
+			if s.Margin.Top.Val != 0 || s.Margin.Left.Val != 0 || s.Padding.Top.Val != 0 || s.Padding.Left.Val != 0 {
 				t.Errorf("文本节点继承了非继承属性: %+v", s)
 			}
 			if s.Display != "inline" {

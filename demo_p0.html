@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P0 语义标签演示</title>
+<style>
+  body { font-size: 15px; line-height: 1.4; }
+  h1 { color: #1a6dbb; }
+  .box { width: 260px; height: 54px; border: 2px solid #1a6dbb; border-radius: 10px;
+         background-color: rgba(26,109,187,0.12); padding: 10px; margin: 12px 0; }
+  .center { text-align: center; color: hsl(145, 65%, 30%); }
+  .right { text-align: right; color: #8a2be2; }
+  .ib { display: inline-block; width: 90px; height: 36px; border: 1px solid #c44;
+        background: #ffeeee; border-radius: 6px; padding: 4px; margin: 0 4px; }
+  a { color: #0645ad; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+  <h1>HTML 5.2 语义标签演示</h1>
+  <h2>标题层级 h2</h2><h3>h3</h3><h4>h4</h4><h5>h5</h5><h6>h6</h6>
+  <p>文本样式：<strong>strong</strong> <b>b</b> <em>em</em> <i>i</i>
+     <u>underline</u> <s>strike</s> <del>del</del> <ins>ins</ins>
+     <mark>mark</mark> <small>small</small> H<sub>2</sub>O x<sup>2</sup>
+     <code>code()</code> <a href="https://example.com">link</a></p>
+  <p>第一行<br>第二行（br 强制换行）</p>
+  <hr>
+  <ul><li>无序项 A</li><li>无序项 B</li></ul>
+  <ol><li>有序项 1</li><li>有序项 2</li><li>有序项 3</li></ol>
+  <dl><dt>术语</dt><dd>解释内容</dd></dl>
+  <blockquote>引用段落：纯 Go 零 CGO 浏览器内核。</blockquote>
+  <pre>pre 保留  空格
+与    换行</pre>
+  <div class="box">width / height / border / radius / rgba</div>
+  <p class="center">居中对齐 center</p>
+  <p class="right">右对齐 right</p>
+  <div><span class="ib">inline-block A</span><span class="ib">inline-block B</span></div>
+  <p hidden>这段内容被 hidden 属性隐藏</p>
+</body>
+</html>

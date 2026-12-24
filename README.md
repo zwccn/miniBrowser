@@ -1,6 +1,7 @@
 # gobrowser
 
-纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7）。
+纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P5）。
+标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3，JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)。
 
 ## 数据链路
 
@@ -25,16 +26,29 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 
 ## 已支持的 HTML / CSS 子集
 
-- **HTML**：`x/net/html` 提供完整 HTML5 解析与容错；DOM 保留元素/文本节点，支持 `<div>`、`<p>`、`<h1~h6>`、`<span>` 等标签嵌套与 `<style>` / 内联 `style` / 内联 `<script>`。
-- **CSS 继承规则**：仅 `color` / `font-size` / `font-weight` / `line-height` 继承；`display` / `margin` / `padding` / `background-color` 为非继承属性，各节点独立取 UA 默认初始值（避免文本节点与行内子元素错误继承父级盒模型属性）。
-- **布局**：块级流（div/p/h1~h6 等）+ 行内流（span/文本同行混排、超宽换行），盒模型 margin/padding，`display: none` 跳过。
-- **颜色**：`#rgb` / `#rrggbb` / `rgb(r,g,b)` / 148 个 CSS 具名色（`golang.org/x/image/colornames`）/ `transparent`。
+- **HTML**：`x/net/html` 提供完整 HTML5 解析与容错；DOM 保留元素/文本节点，支持 HTML 5.2 常见语义标签、`<style>` / 内联 `style` / 内联 `<script>`。
+- **HTML 5.2 UA 默认样式（P0）**：`h1~h6`、`strong/b`、`em/i`、`u/ins`、`s/del`、`mark`、`small/sub/sup`、`code/kbd/samp/pre`、`br`、`hr`、`ul/ol/li`（圆点/序号）、`dl/dt/dd`、`blockquote`、`a`、`[hidden]`。`<pre>` 保留空白，普通文本折叠连续空白并保留行内边界空格。
+- **CSS 继承规则**：`color` / `font-size` / `font-weight` / `font-style` / `font-family` / `line-height` / `text-align` / `text-decoration` / `white-space` / `visibility` / `list-style` 继承；`display` / `margin` / `padding` / `background-color` 等非继承属性各节点独立取 UA 初始值。
+- **CSS 属性（P0/P1 基础）**：`color`、`background`/`background-color`、`font-size`/`font-weight`/`font-style`/`font-family`、`display`（block/inline/inline-block/list-item/flex/inline-flex/none）、`margin`/`padding`（含 1~4 值简写与 auto）、`width`/`height`/`min-width`/`max-width`/`box-sizing`、`border`/`border-width`/`border-style`/`border-color`/`border-radius`、`line-height`、`text-align`、`text-decoration`、`white-space`、`vertical-align`、`visibility`、`opacity`、`list-style`；支持 `!important`。
+- **长度与颜色单位**：`px`/`pt`/`em`/`rem`/`%`/`vw`/`vh`；`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`/`hsl()`/`hsla()`/148 个 CSS 具名色/`transparent`。
+- **布局**：块级流 + 行内流（嵌套行内元素、按词/按字断行、行内对齐、行内块原子盒、垂直外边距折叠、列表标记、`br` 换行），`display: none` 跳过。
+- **字体**：`gofont` 内嵌 8 套字形（常规/粗体/斜体/粗斜体 × 无衬线/等宽），零外部字体文件依赖。
+- **外部资源（P1）**：`<link rel="stylesheet">` 与 `<base href>` 支持相对路径解析；`<img>` 支持 PNG/JPEG/GIF 解码、固有尺寸、HTML `width`/`height` 属性、CSS 宽高与等比缩放、加载失败时显示 `alt`。
+- **事件与表单（P2）**：动态伪类 `:hover` / `:active` / `:focus`（内部属性映射，保持与 Selectors L3 相同的特异性）；命中测试与冒泡分发；`input`（text/search/password/email/url/tel/number/checkbox/radio/button/submit/reset）、`button`、`textarea`、`select/option`、`form` 的 UA 样式、绘制与默认交互（勾选/互斥、文本输入、退格、提交/重置）。
+- **定位与层叠（P3，CSS 2.1 §9/§10）**：`position: static/relative/absolute/fixed`、`top`/`right`/`bottom`/`left`（含负值）、包含块（非 static 祖先 padding box / 视口）、`z-index`（含负值，按 CSS 2.1 Appendix E 绘制顺序并同步命中测试）；`float: left/right` 与 `clear: left/right/both`，行内文本绕排与父容器包含浮动。
+- **Flexbox（P3，CSS Flexible Box Layout L1）**：`display: flex` / `inline-flex`、`flex-direction`、`flex-wrap`、`justify-content`、`align-items`、`align-content`、`align-self`、`flex-grow` / `flex-shrink` / `flex-basis` / `flex` 简写、`order`、`gap` / `row-gap` / `column-gap`；空白匿名 flex item 不渲染。
+- **中文字体（P4）**：内嵌 `gofont` 拉丁字形 + 系统 CJK 字体（TTF/TTC）按字形回退，中英混排正常显示；`-font` 可显式指定单一字体文件。
+- **脚本与定时器（P4）**：按文档顺序加载执行外链 `<script src>`（非经典 `type` 跳过）；`window.setTimeout` / `setInterval` / `clearTimeout` / `clearInterval`，窗口模式由帧更新驱动，离屏模式可由 `-virtual-time` 推进虚拟时钟。
+- **现代 HTML 元素（P4）**：`<details>` / `<summary>` 展开折叠与 `toggle` 事件、`<dialog>` 的 `open` / `show()` / `showModal()` / `close()`（含居中与半透明遮罩）、`<template>` 内容 inert（不渲染、不被选择器命中、不执行内部脚本，可通过 `content.innerHTML` 读写）。
+- **Canvas 2D 子集（P4/P5）**：`<canvas>` 替换元素（HTML `width`/`height` 属性、CSS 宽高），`getContext('2d')` 支持 `fillStyle` / `strokeStyle`（颜色或渐变对象）/ `lineWidth` / `globalAlpha` / `font` / `lineCap` / `lineJoin`、`fillRect` / `strokeRect` / `clearRect`、`beginPath` / `moveTo` / `lineTo` / `rect` / `arc` / `closePath` / `fill` / `stroke` / `clip`、`fillText` / `strokeText`、`save` / `restore`、`createLinearGradient` / `createRadialGradient` + `addColorStop`、`drawImage`（`<img>` 与 `<canvas>`，支持 3/5/8/9 参形式）、`isPointInPath`。
+- **表格布局（P4/P5，CSS 2.1 §17）**：`table-layout: auto`（最小/最大内容宽度水填充算法，默认值）与 `fixed`（`<col>`/`<colgroup>` 与首行单元格宽度、其余均分）、`caption`、`thead`/`tbody`/`tfoot`、`colspan`/`rowspan` 网格分配、匿名 `table-cell` 包装、单元格 `vertical-align`（top/middle/bottom）、`border-collapse: collapse` 边框冲突消解（宽度优先、来源优先级次之）。
+- **overflow 与 sticky（P5）**：`overflow: visible/hidden/auto/scroll` 容器裁剪（含嵌套裁剪与命中测试同步）、元素 `scrollTop` / `scrollLeft` 滚动偏移；`position: sticky` 按最近 `overflow` 容器或视口吸附，并受父容器约束，绘制于普通流内容之上。
 
 ## JS 交互与脏标记
 
-- `document.title`、`getElementById(id)`、元素 `id`/`tagName`/`innerHTML`/`textContent`/`style.*`/`setAttribute` 已桥接，支持 ES2015+（箭头函数、class、解构等）。
+- `document.title` / `body` / `head` / `documentElement`、`getElementById` / `querySelector` / `querySelectorAll` / `createElement` / `createTextNode`；元素 `id` / `tagName` / `className` / `classList` / `innerHTML` / `textContent` / `children` / `parentNode` / `style.*` / `setAttribute` / `getAttribute` / `removeAttribute` / `appendChild` / `removeChild` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `click`，表单 `value` / `checked` / `disabled` / `type` / `name` / `placeholder`、`form.submit()` / `form.reset()`、`window.setTimeout` / `clearTimeout` / `setInterval` / `clearInterval`、`<details>` / `<dialog>` 的 `open` 与 `show()` / `showModal()` / `close()`、`<template>.content.innerHTML`、`<canvas>.width` / `height` / `getContext('2d')`、元素 `scrollTop` / `scrollLeft`，以及 `window` / `console.log` 已桥接，语言基线为 ECMAScript 2022（ES13）。
 - DOM 变更后同步更新 `htmlNode` 树（保证 cascadia 选择器仍有效）并递增 `Document.Revision`，触发 `OnDirty`；渲染层在下一帧 `OnDraw` 执行重排重绘，避免整树立即重算。
-- 内联 `<script>` 在页面加载后由 moejs 执行一次；`src` 外链脚本暂不加载。
+- 内联与外链 `<script>` 在页面加载后按文档顺序由 moejs 执行一次；`setTimeout` / `setInterval` 由宿主 `OnUpdate` 驱动，离屏模式可用 `-virtual-time` 推进虚拟时钟。
 
 ## 构建与运行
 
@@ -46,14 +60,26 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o gobrowser_amd64.exe .
 ./gobrowser.exe -html demo.html     # 加载本地 HTML
 ./gobrowser.exe -url http://...     # 从 HTTP(S) 加载 HTML
 ./gobrowser.exe -png hello.png      # 离屏渲染导出 PNG（不启动窗口）
+./gobrowser.exe -html demo_p0_en.html -width 800 -height 1200 -png p0.png
+./gobrowser.exe -html demo_form.html -width 800 -height 700 -png form.png
+./gobrowser.exe -html demo_p3.html -width 800 -height 780 -png p3.png
+./gobrowser.exe -html demo_p4_cn.html -width 760 -height 520 -png p4_cn.png
+./gobrowser.exe -html demo_p4_script.html -width 620 -height 220 -virtual-time 300 -png p4_script.png
+./gobrowser.exe -html demo_p4_modern.html -width 760 -height 460 -virtual-time 200 -png p4_modern.png
+./gobrowser.exe -html demo_p4_canvas.html -width 520 -height 400 -png p4_canvas.png
+./gobrowser.exe -html demo_p4_table.html -width 700 -height 420 -png p4_table.png
+./gobrowser.exe -html demo_p5_canvas.html -width 500 -height 360 -png p5_canvas.png
+./gobrowser.exe -html demo_p5_table.html -width 660 -height 460 -png p5_table.png
+./gobrowser.exe -html demo_p5_overflow.html -width 620 -height 320 -png p5_overflow.png
+./gobrowser.exe -font C:/Windows/Fonts/simhei.ttf -html demo_p4_cn.html -png p4_cn.png  # 指定单一 CJK 字体
 ./gobrowser.exe -gpu software       # 指定图形后端
 ```
 
 ## 本机环境注意
 
-- 本机 Go 默认 386，`go get` 会自动切到 go1.27.0 toolchain；`gogpu/gg` 要求 Go >= 1.27。
+- `gogpu/gg` 要求 Go >= 1.27；本机默认 Go 1.20.14 不识别 `go 1.27.0`，已安装 Go 1.27.0 于 `C:/Users/Administrator/sdk/go1.27.0/go/bin/go.exe`，依赖代理使用 `GOPROXY=https://goproxy.io,direct`。
 - RTX 3060 上 DX12 后端 `CreateFence` 报 E_INVALIDARG，Vulkan 无 HAL instance；默认使用 `-gpu software`（GDI 显示），可稳定运行。
-- 字体使用 `golang.org/x/image/font/gofont` 内嵌字库，零外部字体文件依赖；仅含拉丁字形，中文需另加载系统 TTF。
+- 字体使用 `golang.org/x/image/font/gofont` 内嵌拉丁字库 + 系统 CJK 字体回退；`-font` 显式指定后不再自动探测系统字体（单一来源）。
 
 ## 测试
 

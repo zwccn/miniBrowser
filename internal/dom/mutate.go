@@ -1,8 +1,10 @@
 package dom
 
 import (
+	"errors"
 	"strings"
 
+	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -176,4 +178,147 @@ func setTextChildren(n *Node, text string) {
 		n.htmlNode.AppendChild(ht)
 		tn.htmlNode = ht
 	}
+}
+
+// CreateElement 创建游离的元素节点，供 JS document.createElement 使用。
+func (d *Document) CreateElement(tag string) *Node {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	if tag == "" {
+		return nil
+	}
+	hn := &html.Node{Type: html.ElementNode, Data: tag, DataAtom: atom.Lookup([]byte(tag))}
+	return &Node{Type: ElementNode, Tag: tag, Attr: make(map[string]string), htmlNode: hn}
+}
+
+// CreateTextNode 创建游离的文本节点。
+func (d *Document) CreateTextNode(text string) *Node {
+	return &Node{Type: TextNode, Text: text}
+}
+
+// AppendChild 把 child 追加到 parent 末尾，并同步 htmlNode 树与脏标记。
+func (d *Document) AppendChild(parent, child *Node) error {
+	if parent == nil || child == nil || parent.Type != ElementNode {
+		return errors.New("appendChild: parent 必须是元素节点")
+	}
+	if child == parent || isAncestor(child, parent) {
+		return errors.New("appendChild: 不能把节点追加到自身或后代")
+	}
+	if child.Parent != nil {
+		d.RemoveChild(child.Parent, child)
+	}
+	parent.Children = append(parent.Children, child)
+	child.Parent = parent
+	if child.Type == ElementNode && child.htmlNode != nil && parent.htmlNode != nil {
+		parent.htmlNode.AppendChild(child.htmlNode)
+	}
+	d.MarkDirty()
+	return nil
+}
+
+// RemoveChild 从 parent 移除 child，并同步 htmlNode 树与脏标记。
+func (d *Document) RemoveChild(parent, child *Node) {
+	if parent == nil || child == nil || child.Parent != parent {
+		return
+	}
+	for i, c := range parent.Children {
+		if c == child {
+			parent.Children = append(parent.Children[:i], parent.Children[i+1:]...)
+			break
+		}
+	}
+	child.Parent = nil
+	if child.htmlNode != nil && parent.htmlNode != nil {
+		parent.htmlNode.RemoveChild(child.htmlNode)
+	}
+	d.MarkDirty()
+}
+
+func isAncestor(n, target *Node) bool {
+	for p := n.Parent; p != nil; p = p.Parent {
+		if p == target {
+			return true
+		}
+	}
+	return false
+}
+
+// RemoveAttribute 删除元素属性并同步 htmlNode 树。
+func (d *Document) RemoveAttribute(n *Node, key string) {
+	if n == nil || n.Type != ElementNode {
+		return
+	}
+	key = strings.ToLower(key)
+	delete(n.Attr, key)
+	if hn := n.htmlNode; hn != nil {
+		for i := range hn.Attr {
+			if strings.ToLower(hn.Attr[i].Key) == key {
+				hn.Attr = append(hn.Attr[:i], hn.Attr[i+1:]...)
+				break
+			}
+		}
+	}
+	d.MarkDirty()
+}
+
+// Body 返回 <body> 元素。
+func (d *Document) Body() *Node { return d.findByTag("body") }
+
+// Head 返回 <head> 元素。
+func (d *Document) Head() *Node { return d.findByTag("head") }
+
+func (d *Document) findByTag(tag string) *Node {
+	var found *Node
+	d.Walk(func(n *Node) {
+		if found == nil && n.Type == ElementNode && n.Tag == tag {
+			found = n
+		}
+	})
+	return found
+}
+
+// QuerySelector 返回匹配 CSS 选择器的第一个元素。
+func (d *Document) QuerySelector(sel string) *Node {
+	all := d.QuerySelectorAll(sel)
+	if len(all) == 0 {
+		return nil
+	}
+	return all[0]
+}
+
+// QuerySelectorAll 返回匹配 CSS 选择器的所有元素（按文档顺序）。
+func (d *Document) QuerySelectorAll(sel string) []*Node {
+	compiled, err := cascadia.Parse(sel)
+	if err != nil {
+		return nil
+	}
+	var out []*Node
+	d.Walk(func(n *Node) {
+		if n.Type == ElementNode && n.HTMLNode() != nil && compiled.Match(n.HTMLNode()) {
+			out = append(out, n)
+		}
+	})
+	return out
+}
+
+// TextContent 返回节点及其后代所有文本内容的拼接。
+func (n *Node) TextContent() string {
+	if n == nil {
+		return ""
+	}
+	if n.Type == TextNode {
+		return n.Text
+	}
+	var b strings.Builder
+	for _, c := range n.Children {
+		b.WriteString(c.TextContent())
+	}
+	return b.String()
+}
+
+// TagName 返回大写标签名（文本节点返回空串）。
+func (n *Node) TagName() string {
+	if n == nil || n.Type != ElementNode {
+		return ""
+	}
+	return strings.ToUpper(n.Tag)
 }

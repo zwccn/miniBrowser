@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P5 表格：auto 列宽与折叠边框</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; color: #222; }
+  h2 { font-size: 17px; margin: 16px 0 6px; }
+  table.auto { width: 560px; border-collapse: separate; border-spacing: 0; }
+  table.auto th, table.auto td { border: 1px solid #bbb; padding: 6px; }
+  table.collapse { width: 560px; border-collapse: collapse; border: 1px solid #222; }
+  table.collapse th, table.collapse td { border: 1px solid #999; padding: 8px; }
+  table.collapse th { background: #eef3ff; }
+  .strong { border: 3px solid #e63946 !important; }
+  .tall { height: 62px; }
+  .middle { vertical-align: middle; }
+  .bottom { vertical-align: bottom; }
+</style>
+</head>
+<body>
+<h2>1. table-layout: auto（按内容分配列宽）</h2>
+<table class="auto">
+  <tr><th>编号</th><th>说明文字（较长内容会获得更多宽度）</th><th>值</th></tr>
+  <tr><td>1</td><td>Automatic table layout algorithm in CSS 2.1 section 17.3.2.3</td><td>42</td></tr>
+  <tr><td>2</td><td>短</td><td>7</td></tr>
+</table>
+
+<h2>2. border-collapse: collapse（共享边冲突消解 + vertical-align）</h2>
+<table class="collapse">
+  <tr><th class="strong">项目</th><th>居中</th><th>靠底</th></tr>
+  <tr>
+    <td class="strong">3px 红框胜出</td>
+    <td class="tall middle">middle</td>
+    <td class="tall bottom">bottom</td>
+  </tr>
+  <tr>
+    <td>普通行</td>
+    <td>top（默认）</td>
+    <td>top（默认）</td>
+  </tr>
+</table>
+</body>
+</html>

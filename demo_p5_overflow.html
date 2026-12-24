@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>P5 overflow 裁剪与 sticky 定位</title>
+<style>
+  body { font: 15px sans-serif; margin: 16px; color: #222; }
+  h2 { font-size: 17px; margin: 8px 0 6px; }
+  .row { display: flex; gap: 16px; }
+  .col { width: 210px; }
+  .box { width: 200px; height: 150px; border: 2px solid #444; }
+  .hidden { overflow: hidden; }
+  .scroll { overflow: auto; }
+  .tall { width: 100%; height: 320px; padding: 6px; }
+  .red { background: #ffe3e3; }
+  .blue { background: #e3f2ff; }
+  .sticky {
+    position: sticky; top: 0; height: 28px; line-height: 28px;
+    background: #ffd166; font-weight: bold; padding: 0 8px;
+    border-bottom: 1px solid #b8860b;
+  }
+</style>
+</head>
+<body>
+<h2>P5：overflow 裁剪 / 滚动偏移 / position: sticky</h2>
+<div class="row">
+  <div class="col">
+    <div>overflow: hidden（裁剪）</div>
+    <div class="box hidden">
+      <div class="tall red">
+        <div>第 1 行（可见）</div>
+        <div>第 2 行（可见）</div>
+        <div style="margin-top:210px">第 3 行（被裁剪）</div>
+        <div>第 4 行（被裁剪）</div>
+      </div>
+    </div>
+  </div>
+  <div class="col">
+    <div>auto + scrollTop=50</div>
+    <div class="box scroll" id="scroller">
+      <div class="sticky">STICKY 表头</div>
+      <div class="tall blue">
+        <div>行 A</div>
+        <div>行 B</div>
+        <div>行 C</div>
+        <div>行 D</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  document.getElementById('scroller').scrollTop = 50;
+</script>
+</body>
+</html>

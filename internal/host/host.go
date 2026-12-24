@@ -4,12 +4,16 @@ package host
 
 import (
 	"github.com/gogpu/gogpu"
+	"github.com/gogpu/gpucontext"
 )
 
 // Callbacks 是宿主层向上暴露的回调集合。
 type Callbacks struct {
 	OnDraw   func(dc *gogpu.Context)
 	OnResize func(w, h int)
+	OnInput  func(ev gpucontext.InputEvent)
+	// OnUpdate 在每帧输入事件消费后调用，供宿主驱动定时器等异步任务。
+	OnUpdate func(dt float64)
 }
 
 // Host 封装 gogpu.App 的生命周期。
@@ -37,6 +41,17 @@ func New(title string, width, height int, api string, cb Callbacks) *Host {
 	if cb.OnResize != nil {
 		app.OnResize(cb.OnResize)
 	}
+	// gogpu 每帧清空输入队列，OnUpdate 在清空与填充之后执行，是消费队列的正确时机。
+	app.OnUpdate(func(dt float64) {
+		for ev, ok := app.PollInputEvent(); ok; ev, ok = app.PollInputEvent() {
+			if cb.OnInput != nil {
+				cb.OnInput(ev)
+			}
+		}
+		if cb.OnUpdate != nil {
+			cb.OnUpdate(dt)
+		}
+	})
 	return &Host{app: app}
 }
 

@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>P5 Canvas 2D 扩展</title>
+<style>
+  body { font: 16px sans-serif; margin: 16px; }
+  h2 { margin: 12px 0 6px; font-size: 18px; }
+  canvas { border: 1px solid #999; margin: 4px 8px 4px 0; vertical-align: top; }
+  #pic { display: none; }
+</style>
+</head>
+<body>
+<h2>P5 Canvas 2D：渐变 / drawImage / clip / 路径命中</h2>
+<img id="pic" src="sample.png">
+<canvas id="main" width="420" height="230"></canvas>
+<canvas id="off" width="80" height="80" style="display:none"></canvas>
+<div id="out"></div>
+<script>
+  var ctx = document.getElementById('main').getContext('2d');
+
+  // 线性渐变与径向渐变
+  var lg = ctx.createLinearGradient(10, 10, 300, 10);
+  lg.addColorStop(0, '#ff4b4b');
+  lg.addColorStop(0.5, '#ffd166');
+  lg.addColorStop(1, '#4cc9f0');
+  ctx.fillStyle = lg;
+  ctx.fillRect(10, 10, 290, 40);
+
+  var rg = ctx.createRadialGradient(360, 40, 4, 360, 40, 42);
+  rg.addColorStop(0, '#ffffff');
+  rg.addColorStop(0.45, '#6a4c93');
+  rg.addColorStop(1, '#12163a');
+  ctx.beginPath();
+  ctx.arc(360, 40, 40, 0, Math.PI * 2);
+  ctx.fillStyle = rg;
+  ctx.fill();
+
+  // 离屏 canvas 绘制内容，再 drawImage 到主画布
+  var off = document.getElementById('off').getContext('2d');
+  var og = off.createLinearGradient(0, 0, 80, 80);
+  og.addColorStop(0, '#06d6a0');
+  og.addColorStop(1, '#118ab2');
+  off.fillStyle = og;
+  off.fillRect(0, 0, 80, 80);
+  off.fillStyle = '#ffffff';
+  off.font = 'bold 16px sans-serif';
+  off.fillText('OFF', 16, 46);
+
+  ctx.drawImage(document.getElementById('off'), 10, 70, 96, 96);
+  ctx.drawImage(document.getElementById('pic'), 124, 70, 96, 96);
+
+  // save / clip / restore
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(240, 70, 160, 110);
+  ctx.clip();
+  ctx.fillStyle = '#e9ecef';
+  ctx.fillRect(240, 70, 160, 110);
+  ctx.fillStyle = '#ef476f';
+  for (var i = 0; i < 8; i++) {
+    ctx.fillRect(245 + i * 20, 75, 12, 100);
+  }
+  ctx.restore();
+  ctx.strokeStyle = '#333';
+  ctx.strokeRect(240, 70, 160, 110);
+
+  // isPointInPath
+  ctx.beginPath();
+  ctx.rect(240, 70, 160, 110);
+  var hit = ctx.isPointInPath(300, 120) && !ctx.isPointInPath(100, 120);
+  document.getElementById('out').textContent =
+    'isPointInPath(300,120)=' + ctx.isPointInPath(300, 120) +
+    ', isPointInPath(100,120)=' + ctx.isPointInPath(100, 120) +
+    ' => ' + (hit ? 'PASS' : 'FAIL');
+</script>
+</body>
+</html>
