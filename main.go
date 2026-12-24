@@ -488,6 +488,16 @@ func main() {
 	}
 	bar.SetAddress(cur.pageRef)
 
+	flushRAF := func() {
+		if len(pendingRAF) > 0 {
+			frames := pendingRAF
+			pendingRAF = nil
+			for _, fn := range frames {
+				fn()
+			}
+		}
+	}
+
 	// 离屏导出模式
 	if *pngOut != "" {
 		// 处理加载脚本同步触发的导航（如 Cookie 校验挑战页的 location.reload()）。
@@ -512,10 +522,12 @@ func main() {
 				elapsed += step
 				cur.engine.AdvanceVirtualTime(time.Duration(elapsed) * time.Millisecond)
 				cur.pageStart = cur.pageStart.Add(-time.Duration(step) * time.Millisecond)
+				flushRAF()
 				rebuild(winW, winH)
 				total -= step
 			}
 		} else {
+			flushRAF()
 			rebuild(winW, winH)
 		}
 		// 复用上面 rebuild 已算好的指令，避免重复跑一次完整 CSS+Layout+Paint 管线。
@@ -579,13 +591,7 @@ func main() {
 			}
 		},
 		OnUpdate: func(float64) {
-			if len(pendingRAF) > 0 {
-				frames := pendingRAF
-				pendingRAF = nil
-				for _, fn := range frames {
-					fn()
-				}
-			}
+			flushRAF()
 			if cur != nil && cur.engine.RunDueTimers() > 0 {
 				dirty = true
 			}

@@ -196,7 +196,7 @@ func noopSetter(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
 	return moejs.Undefined(), nil
 }
 
-// installDocumentAPI 注册 document.getComputedStyle。
+// installDocumentAPI 注册 document 级 API（getComputedStyle、事件、visibility 状态）。
 func (e *MoeEngine) installDocumentAPI(obj *engine.Object) {
 	e.defineMethod(obj, "getComputedStyle", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) == 0 {
@@ -204,6 +204,78 @@ func (e *MoeEngine) installDocumentAPI(obj *engine.Object) {
 		}
 		return e.computedStyleValue(e.nodeFromValue(args[0])), nil
 	})
+
+	e.defineMethod(obj, "addEventListener", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) >= 2 && engine.IsCallable(args[1]) {
+			e.docListeners = append(e.docListeners, winListener{typ: lowerASCII(args[0].String()), fn: args[1].AsObject()})
+		}
+		return moejs.Undefined(), nil
+	})
+	e.defineMethod(obj, "removeEventListener", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) >= 2 && args[1].IsObject() {
+			typ := lowerASCII(args[0].String())
+			target := args[1].AsObject()
+			kept := e.docListeners[:0]
+			for _, l := range e.docListeners {
+				if l.typ != typ || l.fn != target {
+					kept = append(kept, l)
+				}
+			}
+			e.docListeners = kept
+		}
+		return moejs.Undefined(), nil
+	})
+	e.defineMethod(obj, "dispatchEvent", 1, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+		return engine.Bool(true), nil
+	})
+
+	e.defineAccessor(obj, "hidden",
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			return engine.Bool(e.docHidden), nil
+		},
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) { return moejs.Undefined(), nil })
+	e.defineAccessor(obj, "visibilityState",
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			if e.docHidden {
+				return moejs.String("hidden"), nil
+			}
+			return moejs.String("visible"), nil
+		},
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) { return moejs.Undefined(), nil })
+}
+
+// DispatchDocumentEvent 向 document 级监听器派发事件（如 visibilitychange）。
+func (e *MoeEngine) DispatchDocumentEvent(typ string, ev *event.Event) {
+	if ev == nil {
+		ev = &event.Event{Type: typ}
+	}
+	typ = lowerASCII(typ)
+	for _, l := range append([]winListener(nil), e.docListeners...) {
+		if l.typ == typ {
+			e.callDocumentListener(l.fn, ev)
+		}
+	}
+}
+
+func (e *MoeEngine) callDocumentListener(fn *engine.Object, ev *event.Event) {
+	r := e.rt.Realm()
+	obj := r.NewObject()
+	e.defineValue(obj, "type", moejs.String(ev.Type))
+	e.defineValue(obj, "target", engine.ObjectValue(e.docObj))
+	e.defineValue(obj, "currentTarget", engine.ObjectValue(e.docObj))
+	e.defineValue(obj, "bubbles", engine.Bool(ev.Bubbles))
+	e.defineValue(obj, "cancelable", engine.Bool(ev.Cancelable))
+	e.defineMethod(obj, "preventDefault", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+		ev.PreventDefault()
+		return moejs.Undefined(), nil
+	})
+	e.defineMethod(obj, "stopPropagation", 0, func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+		ev.StopPropagation()
+		return moejs.Undefined(), nil
+	})
+	if _, err := r.Call(engine.ObjectValue(fn), engine.ObjectValue(e.docObj), []moejs.Value{engine.ObjectValue(obj)}); err != nil {
+		e.report(err)
+	}
 }
 
 func walkDom(n *dom.Node, fn func(*dom.Node)) {

@@ -244,9 +244,9 @@ func (l Length) resolveSingle(c ResolveCtx) float64 {
 			return l.Val * c.RootLineHeight
 		}
 		return l.Val * root * 1.2
-	case "vw":
+	case "vw", "svw", "lvw", "dvw":
 		return l.Val * c.ViewportW / 100
-	case "vh":
+	case "vh", "svh", "lvh", "dvh":
 		return l.Val * c.ViewportH / 100
 	case "%":
 		return l.Val * c.ContainingW / 100
@@ -302,6 +302,19 @@ func parseLength(s string) (Length, bool) {
 	if strings.HasSuffix(s, "lh") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "lh"), 64)
 		return Length{Val: v, Unit: "lh"}, err == nil && v >= 0
+	}
+	// 动态/大小/小视口单位（Chrome 108+）：须先于 vw/vh 判断，因其共享后缀。
+	for _, u := range []string{"svh", "lvh", "dvh"} {
+		if strings.HasSuffix(s, u) {
+			v, err := strconv.ParseFloat(strings.TrimSuffix(s, u), 64)
+			return Length{Val: v, Unit: "vh"}, err == nil && v >= 0
+		}
+	}
+	for _, u := range []string{"svw", "lvw", "dvw"} {
+		if strings.HasSuffix(s, u) {
+			v, err := strconv.ParseFloat(strings.TrimSuffix(s, u), 64)
+			return Length{Val: v, Unit: "vw"}, err == nil && v >= 0
+		}
 	}
 	if strings.HasSuffix(s, "vw") {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "vw"), 64)

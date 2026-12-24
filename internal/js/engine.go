@@ -44,7 +44,11 @@ type MoeEngine struct {
 	Fetcher          FetchFunc                               // 供 fetch / XMLHttpRequest 发起资源请求
 
 	windowObj      *engine.Object
+	docObj         *engine.Object
 	winListeners   []winListener
+	docListeners   []winListener     // document 级事件监听器（如 visibilitychange）
+	docHidden      bool              // document.hidden 状态，默认可见
+	devicePixelRatio float64         // window.devicePixelRatio，默认 1
 	mediaLists     []*mediaQueryList // matchMedia 返回的 MediaQueryList，用于视口变化时派发 change
 	locationURL    string
 	viewport       func() (float64, float64)
@@ -88,6 +92,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	}
 	e.rt = moejs.NewRuntime(moejs.Options{Importer: e.newModuleImporter()})
 	docObj := e.buildDocument()
+	e.docObj = docObj
 	e.installDocumentAPI(docObj)
 	_ = e.rt.SetGlobal("document", docObj)
 	_ = e.rt.SetGlobal("console", e.buildConsole())
@@ -111,6 +116,15 @@ func (e *MoeEngine) SetViewport(fn func() (float64, float64)) { e.viewport = fn 
 
 // SetMediaEnv 设置媒体环境查询回调（供 window.matchMedia 求值）。
 func (e *MoeEngine) SetMediaEnv(fn func() css.MediaEnv) { e.mediaEnv = fn }
+
+// SetDocumentHidden 设置 document.hidden 状态并派发 visibilitychange 事件。
+func (e *MoeEngine) SetDocumentHidden(hidden bool) {
+	if e.docHidden == hidden {
+		return
+	}
+	e.docHidden = hidden
+	e.DispatchDocumentEvent("visibilitychange", nil)
+}
 
 // SetNavigator 设置页面导航与历史控制回调。
 func (e *MoeEngine) SetNavigator(nav func(href string), history func(op, url string, arg int) int) {
@@ -598,6 +612,7 @@ func (e *MoeEngine) buildStyle(el *dom.Node) *engine.Object {
 		"marginLeft", "marginTop", "marginRight", "marginBottom",
 		"paddingLeft", "paddingTop", "width", "height", "textAlign",
 		"border", "borderRadius", "display", "opacity",
+		"animationDelay", "animationDuration", "animationName", "animationIterationCount",
 	} {
 		p := prop
 		e.defineAccessor(obj, p,

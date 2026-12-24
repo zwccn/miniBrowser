@@ -91,6 +91,15 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 			return engine.NumberValue(h), nil
 		},
 		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) { return moejs.Undefined(), nil })
+	e.defineAccessor(win, "devicePixelRatio",
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			dpr := e.devicePixelRatio
+			if dpr <= 0 {
+				dpr = 1
+			}
+			return engine.NumberValue(dpr), nil
+		},
+		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) { return moejs.Undefined(), nil })
 
 	for _, name := range []string{"scrollX", "pageXOffset"} {
 		e.defineAccessor(win, name,
@@ -120,7 +129,7 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 		return moejs.Undefined(), nil
 	})
 
-	e.defineMethod(win, "requestAnimationFrame", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+	rafFn := e.rt.Function("requestAnimationFrame", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) == 0 || !engine.IsCallable(args[0]) {
 			return engine.NumberValue(0), nil
 		}
@@ -140,7 +149,10 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 		}
 		return engine.NumberValue(float64(id)), nil
 	})
-	e.defineMethod(win, "cancelAnimationFrame", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+	e.defineValue(win, "requestAnimationFrame", rafFn)
+	_ = e.rt.SetGlobal("requestAnimationFrame", rafFn)
+
+	cafFn := e.rt.Function("cancelAnimationFrame", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) > 0 && args[0].IsNumber() {
 			if tid, ok := e.rafTimers[int(args[0].AsNumber())]; ok {
 				e.ClearTimer(tid)
@@ -149,6 +161,8 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 		}
 		return moejs.Undefined(), nil
 	})
+	e.defineValue(win, "cancelAnimationFrame", cafFn)
+	_ = e.rt.SetGlobal("cancelAnimationFrame", cafFn)
 
 	e.defineMethod(win, "addEventListener", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) >= 2 && engine.IsCallable(args[1]) {

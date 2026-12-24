@@ -42,16 +42,25 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 	}
 
 	// 主轴长度：row 取容器内容宽；column 取显式高度（auto 时由内容决定，不伸缩）
+	// 若父 flex 容器已通过 flex-grow 分配确定高度（forcedH），则主轴确定。
 	mainSize := contentW
 	mainDefinite := true
 	if !isRow {
 		if b.Style.Height.IsAuto() {
-			mainDefinite = false
+			if forcedH > 0 {
+				mainSize = forcedH
+			} else {
+				mainDefinite = false
+				mainSize = 0
+			}
+	} else {
+		// 显式高度减去上下 padding/border 得到主轴内容高度。
+		mainSize = b.Style.Height.Resolve(c) - b.Padding.Top - b.Padding.Bottom - b.BorderWidth*2
+		if mainSize < 0 {
 			mainSize = 0
-		} else {
-			mainSize = b.Style.Height.Resolve(c)
 		}
 	}
+		}
 
 	var items []*flexItem
 	var positioned []*Box
@@ -146,6 +155,14 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 		}
 		if targetH > crossSize {
 			crossSize = targetH
+		}
+	} else if contentW > 0 {
+		// column 容器的交叉轴（水平）由容器内容宽确定：flex 行不得超出容器宽度，
+		// 否则 align-items:stretch 的子项会被撑到固有宽度之和而非容器宽。
+		for i := range lineCross {
+			if lineCross[i] > contentW {
+				lineCross[i] = contentW
+			}
 		}
 	}
 	lineOffsets := alignContentOffsets(lineCross, crossSize, crossGap, b.Style.AlignContent)
