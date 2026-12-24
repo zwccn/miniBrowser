@@ -55,8 +55,9 @@ type listenerKey struct {
 }
 
 type listenerEntry struct {
-	id uint64
-	fn Listener
+	id      uint64
+	capture bool
+	fn      Listener
 }
 
 // Dispatcher 持有布局树、交互状态与监听器表，负责事件分发。
@@ -151,8 +152,13 @@ func (d *Dispatcher) Metrics(n *dom.Node) (Metrics, bool) {
 	return m, true
 }
 
-// AddListener 注册监听器，返回可用于移除的 ID。
+// AddListener 注册冒泡阶段监听器，返回可用于移除的 ID。
 func (d *Dispatcher) AddListener(n *dom.Node, typ string, fn Listener) uint64 {
+	return d.AddListenerEx(n, typ, false, fn)
+}
+
+// AddListenerEx 注册监听器，capture 为 true 时注册到捕获阶段。
+func (d *Dispatcher) AddListenerEx(n *dom.Node, typ string, capture bool, fn Listener) uint64 {
 	if n == nil || typ == "" || fn == nil {
 		return 0
 	}
@@ -161,7 +167,7 @@ func (d *Dispatcher) AddListener(n *dom.Node, typ string, fn Listener) uint64 {
 	d.nextID++
 	id := d.nextID
 	k := listenerKey{node: n, typ: typ}
-	d.listeners[k] = append(d.listeners[k], listenerEntry{id: id, fn: fn})
+	d.listeners[k] = append(d.listeners[k], listenerEntry{id: id, capture: capture, fn: fn})
 	return id
 }
 
@@ -282,20 +288,48 @@ func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY
 }
 
 // Dispatch 沿 DOM 祖先链按冒泡顺序调用监听器。
+// DispatchEvent 派发事件并返回是否未被 preventDefault 取消。
+func (d *Dispatcher) DispatchEvent(ev *Event) bool {
+	d.Dispatch(ev)
+	return ev == nil || !ev.DefaultPrevented()
+}
+
 func (d *Dispatcher) Dispatch(ev *Event) {
-	if ev == nil || ev.Target == nil {
-		return
-	}
-	if ev.Type == "" {
+	if ev == nil || ev.Target == nil || ev.Type == "" {
 		return
 	}
 	ev.Bubbles = true
+	// 捕获阶段：从文档根向目标传播
+	var chain []*dom.Node
 	for n := ev.Target; n != nil; n = n.Parent {
+		chain = append(chain, n)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		n := chain[i]
 		ev.CurrentTarget = n
 		d.mu.Lock()
 		entries := append([]listenerEntry(nil), d.listeners[listenerKey{node: n, typ: ev.Type}]...)
 		d.mu.Unlock()
 		for _, entry := range entries {
+			if !entry.capture {
+				continue
+			}
+			entry.fn(ev)
+			if ev.stopped {
+				return
+			}
+		}
+	}
+	// 冒泡阶段：从目标向文档根传播
+	for _, n := range chain {
+		ev.CurrentTarget = n
+		d.mu.Lock()
+		entries := append([]listenerEntry(nil), d.listeners[listenerKey{node: n, typ: ev.Type}]...)
+		d.mu.Unlock()
+		for _, entry := range entries {
+			if entry.capture {
+				continue
+			}
 			entry.fn(ev)
 			if ev.stopped {
 				return

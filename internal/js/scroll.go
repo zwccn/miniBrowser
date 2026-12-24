@@ -163,6 +163,20 @@ func (e *MoeEngine) installWindowAPI(win *engine.Object) {
 		return moejs.Undefined(), nil
 	})
 
+	e.defineMethod(win, "getComputedStyle", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) == 0 {
+			return e.computedStyleValue(nil), nil
+		}
+		return e.computedStyleValue(e.nodeFromValue(args[0])), nil
+	})
+	_ = e.rt.SetGlobal("getComputedStyle", e.rt.Function("getComputedStyle", 1,
+		func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			if len(args) == 0 {
+				return e.computedStyleValue(nil), nil
+			}
+			return e.computedStyleValue(e.nodeFromValue(args[0])), nil
+		}))
+
 	e.installLocation(win)
 	e.installHistory(win)
 }

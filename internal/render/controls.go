@@ -12,11 +12,22 @@ import (
 // drawControl 绘制表单控件内部视觉（背景与边框由通用 CmdRect/CmdBorder 完成）。
 func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 	r := cmd.Rect
-	face := fonts.FaceStyled(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono)
+	face := fonts.FaceStyledFamily(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono, cmd.FontFamily)
+	accent := cmd.Color
+	if cmd.HasAccent {
+		accent = cmd.AccentColor
+	}
 	switch cmd.Control {
 	case layout.ControlCheckbox:
 		if cmd.Checked {
-			cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+			if cmd.HasAccent {
+				cc.SetRGBA(accent.R, accent.G, accent.B, accent.A)
+				cc.DrawRectangle(r.X, r.Y, r.W, r.H)
+				_ = cc.Fill()
+				cc.SetRGBA(1, 1, 1, 1)
+			} else {
+				cc.SetRGBA(accent.R, accent.G, accent.B, accent.A)
+			}
 			cc.SetLineWidth(2)
 			cc.DrawLine(r.X+2, r.Y+r.H*0.5, r.X+r.W*0.42, r.Y+r.H*0.82)
 			cc.DrawLine(r.X+r.W*0.42, r.Y+r.H*0.82, r.X+r.W-1, r.Y+r.H*0.18)
@@ -29,7 +40,7 @@ func drawControl(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 			if rad < 2 {
 				rad = 2
 			}
-			cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
+			cc.SetRGBA(accent.R, accent.G, accent.B, accent.A)
 			cc.DrawCircle(cx, cy, rad)
 			_ = cc.Fill()
 		}

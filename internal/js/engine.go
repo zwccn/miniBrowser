@@ -48,6 +48,10 @@ type MoeEngine struct {
 	frameScheduler func(func())
 	nextRAF        int
 	rafTimers      map[int]int
+
+	styleProvider func(*dom.Node) (css.ComputedStyle, bool)
+	datasetObjs   map[*dom.Node]*engine.Object
+	customEvents  map[*engine.Object]*event.Event
 }
 
 // NewMoeEngine 创建引擎并注入 document / window / console 全局对象。
@@ -61,6 +65,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 		rafTimers:     make(map[int]int),
 	}
 	docObj := e.buildDocument()
+	e.installDocumentAPI(docObj)
 	_ = e.rt.SetGlobal("document", docObj)
 	_ = e.rt.SetGlobal("console", e.buildConsole())
 	winObj := e.rt.Realm().NewObject()
@@ -70,6 +75,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.windowObj = winObj
 	e.installWindowTimers(winObj)
 	e.installWindowAPI(winObj)
+	e.installEventConstructor(winObj)
 	return e
 }
 
@@ -346,19 +352,29 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 
 	e.defineMethod(obj, "setAttribute", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) >= 2 && !IsInternalAttr(args[0].String()) {
-			e.doc.SetAttribute(n, args[0].String(), args[1].String())
+			key := args[0].String()
+			e.doc.SetAttribute(n, key, args[1].String())
+			e.SyncDataset(n, strings.ToLower(key))
 		}
 		return moejs.Undefined(), nil
 	})
 	e.defineMethod(obj, "addEventListener", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) >= 2 {
-			e.addEventListener(n, args[0].String(), args[1])
+			var opts moejs.Value
+			if len(args) > 2 {
+				opts = args[2]
+			}
+			e.addEventListener(n, args[0].String(), args[1], opts)
 		}
 		return moejs.Undefined(), nil
 	})
 	e.defineMethod(obj, "removeEventListener", 2, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) >= 2 {
-			e.removeEventListener(n, args[0].String(), args[1])
+			var opts moejs.Value
+			if len(args) > 2 {
+				opts = args[2]
+			}
+			e.removeEventListener(n, args[0].String(), args[1], opts)
 		}
 		return moejs.Undefined(), nil
 	})
@@ -463,6 +479,7 @@ func (e *MoeEngine) buildNode(n *dom.Node) *engine.Object {
 	e.buildFormAPI(n, obj)
 	e.buildModernAPI(n, obj)
 	e.installScrollAPI(n, obj)
+	e.installDOMAPI(n, obj)
 	return obj
 }
 

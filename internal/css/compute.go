@@ -37,6 +37,8 @@ type compiledRule struct {
 // Engine 持有已解析的样式表，负责为整棵 DOM 树计算样式。
 type Engine struct {
 	sheetRules []compiledRule
+	fontFaces  []FontFace
+	mediaEnv   MediaEnv
 }
 
 // uaStylesheet 是 HTML 5.2 表单控件的 UA 默认样式，排在所有作者样式之前。
@@ -74,9 +76,14 @@ func NewEngine(doc *dom.Document) *Engine {
 }
 
 // NewEngineWithLoader 按文档顺序收集 <link rel="stylesheet"> 与 <style> 规则，
-// 支持 <base href> 与相对路径解析。
+// 支持 <base href> 与相对路径解析（默认媒体环境）。
 func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) *Engine {
-	e := &Engine{}
+	return NewEngineWithEnv(doc, loader, pageRef, DefaultMediaEnv())
+}
+
+// NewEngineWithEnv 按给定媒体环境解析样式表，支持 @media 条件规则与 @font-face。
+func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env MediaEnv) *Engine {
+	e := &Engine{mediaEnv: env}
 	order := 0
 	for _, r := range ParseStylesheet(uaStylesheet) {
 		sel, err := cascadia.Parse(dynamicPseudoAttrs.Replace(r.Selector))
@@ -124,7 +131,8 @@ func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) 
 		default:
 			return
 		}
-		for _, r := range ParseStylesheet(text) {
+		e.fontFaces = append(e.fontFaces, ParseFontFaces(text)...)
+		for _, r := range ParseStylesheetWithEnv(text, env) {
 			sel, err := cascadia.Parse(dynamicPseudoAttrs.Replace(r.Selector))
 			if err != nil {
 				continue
@@ -139,6 +147,22 @@ func NewEngineWithLoader(doc *dom.Document, loader base.Loader, pageRef string) 
 		}
 	})
 	return e
+}
+
+// FontFaces 返回样式表中声明的 @font-face 规则。
+func (e *Engine) FontFaces() []FontFace {
+	if e == nil {
+		return nil
+	}
+	return e.fontFaces
+}
+
+// MediaEnv 返回引擎使用的媒体环境。
+func (e *Engine) MediaEnv() MediaEnv {
+	if e == nil {
+		return DefaultMediaEnv()
+	}
+	return e.mediaEnv
 }
 
 func nodeText(n *dom.Node) string {
@@ -167,6 +191,10 @@ func (e *Engine) ComputeWithViewport(doc *dom.Document, viewportW, viewportH flo
 }
 
 func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, out map[*dom.Node]ComputedStyle) {
+	computeNodeVars(n, inherited, rules, vw, vh, nil, out)
+}
+
+func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw, vh float64, inheritedVars map[string]string, out map[*dom.Node]ComputedStyle) {
 	// 1. 只有可继承属性从父节点继承；盒模型等非继承属性取 UA 初始值。
 	style := DefaultStyle()
 	style.Color = inherited.Color
@@ -174,12 +202,21 @@ func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw,
 	style.FontWeight = inherited.FontWeight
 	style.FontStyle = inherited.FontStyle
 	style.FontFamily = inherited.FontFamily
+	style.FontFamilyRaw = inherited.FontFamilyRaw
 	style.LineHeight = inherited.LineHeight
 	style.TextAlign = inherited.TextAlign
 	style.TextDecoration = inherited.TextDecoration
 	style.WhiteSpace = inherited.WhiteSpace
 	style.Visibility = inherited.Visibility
 	style.ListStyle = inherited.ListStyle
+	style.TextIndent = inherited.TextIndent
+	style.LetterSpacing = inherited.LetterSpacing
+	style.WordSpacing = inherited.WordSpacing
+	style.TextTransform = inherited.TextTransform
+	style.WordBreak = inherited.WordBreak
+	style.OverflowWrap = inherited.OverflowWrap
+	style.TextShadows = inherited.TextShadows
+	style.Cursor = inherited.Cursor
 	if n.Type == dom.ElementNode {
 		applyUA(&style, n.Tag)
 		_, hidden := n.Attr["hidden"]
@@ -189,7 +226,11 @@ func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw,
 		}
 	}
 
-	ctx := ResolveCtx{FontSize: style.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw}
+	ctx := ResolveCtx{FontSize: style.FontSize, RootFontSize: 16, ViewportW: vw, ViewportH: vh, ContainingW: vw, ContainingH: vh}
+	vars := make(map[string]string, len(inheritedVars))
+	for k, v := range inheritedVars {
+		vars[k] = v
+	}
 
 	// 2. 样式表规则，按 specificity 与源码顺序稳定排序；!important 最后覆盖。
 	var matched []compiledRule
@@ -210,7 +251,7 @@ func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw,
 			return matched[i].order < matched[j].order
 		})
 		for _, r := range matched {
-			style.ApplyWith(ctx, normalDecls(r.decls))
+			applyDecls(&style, &ctx, vars, normalDecls(r.decls))
 		}
 	}
 
@@ -219,15 +260,15 @@ func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw,
 	if n.Type == dom.ElementNode {
 		if raw := n.AttrValue("style"); raw != "" {
 			inlineDecls = ParseDeclarations(raw)
-			style.ApplyWith(ctx, normalDecls(inlineDecls))
+			applyDecls(&style, &ctx, vars, normalDecls(inlineDecls))
 		}
 	}
 	if n.Type == dom.ElementNode && n.HTMLNode() != nil {
 		for _, r := range matched {
-			style.ApplyWith(ctx, importantDecls(r.decls))
+			applyDecls(&style, &ctx, vars, importantDecls(r.decls))
 		}
 		if len(inlineDecls) > 0 {
-			style.ApplyWith(ctx, importantDecls(inlineDecls))
+			applyDecls(&style, &ctx, vars, importantDecls(inlineDecls))
 		}
 	}
 
@@ -239,7 +280,33 @@ func computeNode(n *dom.Node, inherited ComputedStyle, rules []compiledRule, vw,
 	// 若 font-size 已变更，重新按最终字号解析 em 相关的边框与圆角。
 	out[n] = style
 	for _, c := range n.Children {
-		computeNode(c, style, rules, vw, vh, out)
+		computeNodeVars(c, style, rules, vw, vh, vars, out)
+	}
+}
+
+// applyDecls 先收集自定义属性，再对其余声明展开 var() 并应用。
+func applyDecls(s *ComputedStyle, ctx *ResolveCtx, vars map[string]string, decls []Declaration) {
+	for _, d := range decls {
+		if strings.HasPrefix(d.Property, "--") {
+			vars[d.Property] = strings.TrimSpace(d.Value)
+		}
+	}
+	resolved := make([]Declaration, 0, len(decls))
+	for _, d := range decls {
+		if strings.HasPrefix(d.Property, "--") {
+			continue
+		}
+		d.Value = ResolveVars(d.Value, vars)
+		resolved = append(resolved, d)
+	}
+	s.ApplyWith(*ctx, resolved)
+	for i := len(resolved) - 1; i >= 0; i-- {
+		if resolved[i].Property == "font-size" {
+			if f, ok := parseFontSize(resolved[i].Value, *ctx); ok {
+				ctx.FontSize = f
+			}
+			break
+		}
 	}
 }
 

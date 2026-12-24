@@ -1,0 +1,70 @@
+# miniBrowser 特性 TODO 清单（Chrome 109 基线）
+
+> 基线说明：Chrome 109（2023-01-11，V8 10.9）≈ ES2023 + CSS Level 3 完整 + Level 4 前 60%。
+> JS 语言层由 moejs 提供，已满足 ES2023；本清单仅记录 **Chrome 109 已有、miniBrowser 尚未实现** 的能力。
+> 评估文档：`docs/chrome109.md`（其第 4 节为早期设计稿对照，已过时）。
+> 当前代码基线：`6fa1807`（P0~P6 完成）。
+
+## 工作量标记
+
+- **S**：约 0.5–1 天，局部解析/绘制属性
+- **M**：约 1–3 天，需新增子系统或跨层联动
+- **L**：约 3–7 天，涉及布局/合成主干
+- **XL**：1 周以上，独立大模块
+
+---
+
+## P7-A：高频 × 小/中工作量（ROI 最高） — 已完成 ✅
+
+| # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
+|---|------|----------------|--------|------|
+| A1 | `calc()` 数值表达式（多单位线性组合、嵌套展开） | 26 | S | 已完成 |
+| A2 | CSS 自定义属性 `var()`（继承、回退、循环保护） | 49 | S–M | 已完成 |
+| A3 | `@media`（`min/max-width`、`min/max-height`、`prefers-color-scheme`、`prefers-reduced-motion`、`orientation`；`-dark-mode`） | 早期 / 76 | M | 已完成 |
+| A4 | `min-height` / `max-height` | 早期 | S | 已完成 |
+| A5 | `text-indent` / `letter-spacing` / `word-spacing` | 早期 | S | 已完成 |
+| A6 | `text-overflow: ellipsis` + `white-space: nowrap` | 早期 | S | 已完成 |
+| A7 | `box-shadow` / `text-shadow` | 10 / 早期 | S–M | 已完成（多层矩形近似模糊） |
+| A8 | `background-image` / `size` / `position` / `repeat` + `linear-gradient` | 早期 | M | 已完成（单图） |
+| A9 | `outline` / `accent-color` / `cursor` | 早期 / 93 | S | 已完成 |
+| A10 | `aspect-ratio` | 88 | S | 已完成 |
+| A11 | `getComputedStyle()`（含 `getPropertyValue`） | 早期 | S–M | 已完成 |
+| A12 | DOM 补齐：`insertBefore`、`replaceChild`、`cloneNode`、`firstChild`/`nextSibling`、`childNodes`、`dataset`、`closest`、`matches`、`getElementsByTagName/ClassName`、`remove()`、`offsetWidth/Height` | 早期 | S–M | 已完成 |
+| A13 | `Event` 构造 + `dispatchEvent` + 捕获阶段 + `options.once` | 早期 | M | 已完成 |
+| A14 | `text-transform`、`word-break` / `overflow-wrap`（CJK 换行） | 早期 | S | 已完成（`overflow-wrap` 解析，长词折行已有） |
+| A15 | `@font-face`（本地/HTTP 字体） | 早期 | M | 已完成 |
+
+> 已知近似：阴影模糊以多层递减透明度矩形近似；`letter-spacing` 逐 rune 绘制；`dataset` 对已存在 `data-*` 双向同步（新增字段需先 `setAttribute`）；`getComputedStyle` 返回属性快照；`background-image` 仅单图（多背景见 B6）。
+
+## P7-B：高频 × 大工作量 / 中频 × 中小工作量 — 待办
+
+| # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
+|---|------|----------------|--------|------|
+| B1 | CSS Grid L1（除 subgrid） | 57 | L | 待办 |
+| B2 | `transform` + 独立 `translate`/`rotate`/`scale` | 36 / 104 | L | 待办 |
+| B3 | `@keyframes` + `transition` + `animation` | 36+ | L | 待办 |
+| B4 | `::before` / `::after` / `::placeholder` 伪元素 | 早期 | M | 待办 |
+| B5 | L4 选择器 `:is()` / `:where()` / `:has()` / `:focus-visible` / `:checked` / `:disabled` | 88 / 105 / 86 | M | 待办 |
+| B6 | 多背景 / `background-clip`/`origin` / `conic-gradient` | 69 | M–L | 待办 |
+| B7 | `<textarea>` 多行编辑、`<select>` 下拉、表单校验（`required`/`pattern`） | 早期 | M | 待办 |
+| B8 | `<picture>` / `srcset` / `sizes` / `loading="lazy"` | 早期 | M | 待办 |
+| B9 | Canvas 2D 剩余：`translate/rotate/scale/setTransform`、`roundRect`、`measureText`、`getImageData`/`putImageData`、`toDataURL` | 99 | M | 待办 |
+| B10 | `fetch` / `XMLHttpRequest` + `URL` / `URLSearchParams` | 早期 | M–L | 待办 |
+| B11 | `localStorage` / `sessionStorage` / `document.cookie` | 早期 | M | 待办 |
+| B12 | `ResizeObserver` / `MutationObserver` / `IntersectionObserver` | 64 / 51 | M | 待办 |
+| B13 | `scroll-behavior: smooth`、`scroll-snap`、`scroll-padding`/`scroll-margin` | 61 / 69 | M | 待办 |
+| B14 | ES Modules（`<script type="module">`）+ Import Maps | 61 / 89 | M–L | 待办 |
+| B15 | `filter` / `backdrop-filter` / `mix-blend-mode` | 53 / 76 / 41 | L | 待办 |
+
+## P7-C：低频 × 大工作量 — 后置 / 暂不做
+
+| # | 特性 | Chrome 109 首发 | 工作量 | 状态 |
+|---|------|----------------|--------|------|
+| C1 | Container Queries、`@layer`、`@property`、`lh`/`rlh`、逻辑属性 | 85–109 | L | 暂缓 |
+| C2 | `content-visibility: auto`、`overscroll-behavior`、`scrollbar-gutter`、`::-webkit-scrollbar` | 63–94 | M | 暂缓 |
+| C3 | Shadow DOM / Custom Elements / `<slot>` / `inert` | 102 | L | 暂缓 |
+| C4 | SVG 全量、MathML Core、`<video>`/`<audio>`、WebGL2、WebCodecs/WebRTC | 56–109 | XL | 暂缓 |
+
+## 明确不做（Chrome 109 本身不支持，或超出轻量内嵌渲染器定位）
+
+原生 CSS Nesting（112）、`color-mix()`/`oklch()`/`lab()`（111）、`popover`（114）、`subgrid`（117）、`text-wrap: balance`（114）、View Transitions（111）、`scrollbar-width`（121）、WebGPU（113）、`Array.fromAsync`（123）、CSS 动画滚动驱动（115）、完整 Fetch/Worker/Storage 体系。

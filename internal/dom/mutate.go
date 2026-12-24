@@ -215,6 +215,81 @@ func (d *Document) AppendChild(parent, child *Node) error {
 	return nil
 }
 
+// InsertBefore 把 child 插入到 parent 的 ref 节点之前；ref 为 nil 时等价 AppendChild。
+func (d *Document) InsertBefore(parent, child, ref *Node) error {
+	if parent == nil || child == nil || parent.Type != ElementNode {
+		return errors.New("insertBefore: parent 必须是元素节点")
+	}
+	if ref != nil && ref.Parent != parent {
+		return errors.New("insertBefore: ref 不是 parent 的子节点")
+	}
+	if ref == nil {
+		return d.AppendChild(parent, child)
+	}
+	if child == parent || isAncestor(child, parent) {
+		return errors.New("insertBefore: 不能插入自身或祖先")
+	}
+	if child.Parent != nil {
+		d.RemoveChild(child.Parent, child)
+	}
+	idx := -1
+	for i, c := range parent.Children {
+		if c == ref {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errors.New("insertBefore: ref 不是 parent 的子节点")
+	}
+	parent.Children = append(parent.Children, nil)
+	copy(parent.Children[idx+1:], parent.Children[idx:])
+	parent.Children[idx] = child
+	child.Parent = parent
+	if child.Type == ElementNode && child.htmlNode != nil && parent.htmlNode != nil {
+		parent.htmlNode.InsertBefore(child.htmlNode, htmlNodeAt(parent, idx))
+	}
+	d.MarkDirty()
+	return nil
+}
+
+// htmlNodeAt 返回 parent.Children[idx] 对应的 html.Node（文本节点在 htmlNode 树中不存在）。
+func htmlNodeAt(parent *Node, idx int) *html.Node {
+	if parent.htmlNode == nil || idx < 0 || idx >= len(parent.Children) {
+		return nil
+	}
+	hi := 0
+	for ci := 0; ci < idx; ci++ {
+		if parent.Children[ci].Type == ElementNode && parent.Children[ci].htmlNode != nil {
+			hi++
+		}
+	}
+	for cur := parent.htmlNode.FirstChild; cur != nil; cur = cur.NextSibling {
+		if cur.Type == html.ElementNode {
+			if hi == 0 {
+				return cur
+			}
+			hi--
+		}
+	}
+	return nil
+}
+
+// ReplaceChild 用 newChild 替换 parent 中的 oldChild，并返回被替换的节点。
+func (d *Document) ReplaceChild(parent, newChild, oldChild *Node) (*Node, error) {
+	if parent == nil || newChild == nil || oldChild == nil || oldChild.Parent != parent {
+		return nil, errors.New("replaceChild: 非法节点参数")
+	}
+	if newChild == parent || isAncestor(newChild, parent) {
+		return nil, errors.New("replaceChild: 不能插入自身或祖先")
+	}
+	if err := d.InsertBefore(parent, newChild, oldChild); err != nil {
+		return nil, err
+	}
+	d.RemoveChild(parent, oldChild)
+	return oldChild, nil
+}
+
 // RemoveChild 从 parent 移除 child，并同步 htmlNode 树与脏标记。
 func (d *Document) RemoveChild(parent, child *Node) {
 	if parent == nil || child == nil || child.Parent != parent {

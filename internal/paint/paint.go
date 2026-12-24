@@ -25,6 +25,10 @@ const (
 	CmdControl
 	CmdCanvas
 	CmdScrollbar
+	CmdShadow     // box-shadow
+	CmdBackground // background-image (url / linear-gradient)
+	CmdOutline    // outline
+	CmdTextShadow // text-shadow
 )
 
 // Command 是一条绘制指令。
@@ -54,6 +58,22 @@ type Command struct {
 	Vertical bool    // true=纵向滚动条，false=横向
 	ThumbLen float64 // 滑块长度
 	ThumbPos float64 // 滑块相对轨道起点的偏移
+
+	// P7-A 视觉属性
+	Shadows          []css.Shadow
+	LetterSpacing    float64
+	FontFamily       string
+	AccentColor      css.Color
+	HasAccent        bool
+	OutlineWidth     float64
+	OutlineOffset    float64
+	OutlineColor     css.Color
+	OutlineStyle     string
+	BackgroundKind   string // "none" | "url" | "linear-gradient"
+	BackgroundGrad   *css.LinearGradient
+	BackgroundSize   css.BackgroundSize
+	BackgroundPos    css.BackgroundPosition
+	BackgroundRepeat css.BackgroundRepeat
 }
 
 // Build 遍历布局树，生成绘制指令。
@@ -143,18 +163,31 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		})
 	}
 
+	bgRect := Rect{
+		X: b.Rect.X - b.Padding.Left - b.BorderWidth,
+		Y: b.Rect.Y - b.Padding.Top - b.BorderWidth,
+		W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth*2,
+		H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2,
+	}
+	if b.CollapseMode {
+		bgRect = Rect{X: b.CollapseRect.X, Y: b.CollapseRect.Y, W: b.CollapseRect.W, H: b.CollapseRect.H}
+	}
+	// box-shadow 位于元素背景之下
+	if len(b.Style.Shadows) > 0 && opacity > 0 {
+		*cmds = append(*cmds, Command{
+			Kind:       CmdShadow,
+			Rect:       bgRect,
+			Shadows:    b.Style.Shadows,
+			Radius:     b.BorderRadius,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   bgSub,
+		})
+	}
 	// 背景色（含 padding 与 border 区）
 	bg := withOpacity(b.Style.BackgroundColor, opacity)
 	if bg.A > 0 {
-		bgRect := Rect{
-			X: b.Rect.X - b.Padding.Left - b.BorderWidth,
-			Y: b.Rect.Y - b.Padding.Top - b.BorderWidth,
-			W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth*2,
-			H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2,
-		}
-		if b.CollapseMode {
-			bgRect = Rect{X: b.CollapseRect.X, Y: b.CollapseRect.Y, W: b.CollapseRect.W, H: b.CollapseRect.H}
-		}
 		*cmds = append(*cmds, Command{
 			Kind:       CmdRect,
 			Rect:       bgRect,
@@ -163,6 +196,23 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			ZIndex:     z,
 			PaintOrder: order,
 			SubOrder:   bgSub,
+		})
+	}
+	// 背景图 / 渐变（覆盖纯色背景，位于边框之下）
+	if b.Style.BackgroundImage.Kind != "none" && opacity > 0 && !b.CollapseMode {
+		*cmds = append(*cmds, Command{
+			Kind:             CmdBackground,
+			Rect:             bgRect,
+			Image:            b.Background,
+			BackgroundKind:   b.Style.BackgroundImage.Kind,
+			BackgroundGrad:   b.Style.BackgroundImage.Gradient,
+			BackgroundSize:   b.Style.BackgroundSize,
+			BackgroundPos:    b.Style.BackgroundPos,
+			BackgroundRepeat: b.Style.BackgroundRepeat,
+			Opacity:          opacity,
+			ZIndex:           z,
+			PaintOrder:       order,
+			SubOrder:         bgSub,
 		})
 	}
 	// 折叠边框（CSS 2.1 §17.6.2）：按冲突消解后的样式逐边绘制矩形条
@@ -211,6 +261,27 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			SubOrder:   bgSub,
 		})
 	}
+	// outline（不占布局空间，绘制于边框之外）
+	if b.Style.OutlineStyle != "none" && b.Style.OutlineWidth > 0 && opacity > 0 {
+		off := b.Style.OutlineOffset + b.Style.OutlineWidth/2
+		*cmds = append(*cmds, Command{
+			Kind: CmdOutline,
+			Rect: Rect{
+				X: bgRect.X - off,
+				Y: bgRect.Y - off,
+				W: bgRect.W + off*2,
+				H: bgRect.H + off*2,
+			},
+			Color:      withOpacity(b.Style.OutlineColor, opacity),
+			LineWidth:  b.Style.OutlineWidth,
+			Radius:     b.BorderRadius + off,
+			OutlineStyle: b.Style.OutlineStyle,
+			Opacity:    opacity,
+			ZIndex:     z,
+			PaintOrder: order,
+			SubOrder:   bgSub,
+		})
+	}
 	// 替换元素图片
 	if b.Image != nil && opacity > 0 {
 		*cmds = append(*cmds, Command{
@@ -251,6 +322,9 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			Bold:       b.Style.FontWeight >= 600,
 			Italic:     b.Style.FontStyle == "italic",
 			Mono:       b.Style.FontFamily == "monospace",
+			FontFamily: b.Style.FontFamilyRaw,
+			AccentColor: b.Style.AccentColor,
+			HasAccent:  b.Style.HasAccentColor,
 			Opacity:    opacity,
 			Control:    b.Control,
 			Checked:    checked,
@@ -281,6 +355,23 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 	// 文本节点
 	if b.Text != "" && b.Style.Color.A > 0 {
 		col := withOpacity(b.Style.Color, opacity)
+		if len(b.Style.TextShadows) > 0 {
+			*cmds = append(*cmds, Command{
+				Kind:       CmdTextShadow,
+				Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+				Text:       b.Text,
+				Shadows:    b.Style.TextShadows,
+				FontSize:   b.Style.FontSize,
+				Bold:       b.Style.FontWeight >= 600,
+				Italic:     b.Style.FontStyle == "italic",
+				Mono:       b.Style.FontFamily == "monospace",
+				FontFamily: b.Style.FontFamilyRaw,
+				Opacity:    opacity,
+				ZIndex:     z,
+				PaintOrder: order,
+				SubOrder:   fgSub,
+			})
+		}
 		*cmds = append(*cmds, Command{
 			Kind:       CmdText,
 			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
@@ -290,6 +381,10 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			Bold:       b.Style.FontWeight >= 600,
 			Italic:     b.Style.FontStyle == "italic",
 			Mono:       b.Style.FontFamily == "monospace",
+			FontFamily: b.Style.FontFamilyRaw,
+			LetterSpacing: b.Style.LetterSpacing.Resolve(css.ResolveCtx{
+				FontSize: b.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
+			}),
 			Opacity:    opacity,
 			ZIndex:     z,
 			PaintOrder: order,

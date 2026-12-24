@@ -1,7 +1,7 @@
 # gobrowser
 
-纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P6）。
-标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3，JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)。
+纯 Go、零 CGO 的轻量级浏览器最小闭环（T0~T7 + P0~P7-A）。
+标签基线对齐 **W3C HTML 5.2（2017）**，CSS 对齐 CSS 2.1 + Selectors Level 3，定位/浮动扩展对齐 CSS 2.1 §9/§10、Flexbox 对齐 **CSS Flexible Box Layout Module Level 1（2018-11-06 CR）**、表格布局对齐 CSS 2.1 §17（auto/fixed 列宽与折叠边框）、`overflow` 与滚动对齐 CSS 2.1 §11.1.1、`position: sticky` 对齐 CSS Positioned Layout Level 3；以 **Chrome 109** 为高频特性目标基线，已落地 `calc()`/`var()`、`@media`、`@font-face`、阴影/渐变背景/文本与视觉属性子集；JS 语言对齐 **ECMAScript 2022（ES13）**。标准选型、架构分层与演进路线的完整说明见 [`整体设计.md`](整体设计.md)，剩余能力与分级见 [`todo清单.md`](todo清单.md)。
 
 ## 数据链路
 
@@ -30,7 +30,7 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **HTML 5.2 UA 默认样式（P0）**：`h1~h6`、`strong/b`、`em/i`、`u/ins`、`s/del`、`mark`、`small/sub/sup`、`code/kbd/samp/pre`、`br`、`hr`、`ul/ol/li`（圆点/序号）、`dl/dt/dd`、`blockquote`、`a`、`[hidden]`。`<pre>` 保留空白，普通文本折叠连续空白并保留行内边界空格。
 - **CSS 继承规则**：`color` / `font-size` / `font-weight` / `font-style` / `font-family` / `line-height` / `text-align` / `text-decoration` / `white-space` / `visibility` / `list-style` 继承；`display` / `margin` / `padding` / `background-color` 等非继承属性各节点独立取 UA 初始值。
 - **CSS 属性（P0/P1 基础）**：`color`、`background`/`background-color`、`font-size`/`font-weight`/`font-style`/`font-family`、`display`（block/inline/inline-block/list-item/flex/inline-flex/none）、`margin`/`padding`（含 1~4 值简写与 auto）、`width`/`height`/`min-width`/`max-width`/`box-sizing`、`border`/`border-width`/`border-style`/`border-color`/`border-radius`、`line-height`、`text-align`、`text-decoration`、`white-space`、`vertical-align`、`visibility`、`opacity`、`list-style`；支持 `!important`。
-- **长度与颜色单位**：`px`/`pt`/`em`/`rem`/`%`/`vw`/`vh`；`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`/`hsl()`/`hsla()`/148 个 CSS 具名色/`transparent`。
+- **长度与颜色单位**：`px`/`pt`/`em`/`rem`/`%`/`vw`/`vh` 与 `calc()` 多单位线性组合；`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`/`hsl()`/`hsla()`/148 个 CSS 具名色/`transparent`。
 - **布局**：块级流 + 行内流（嵌套行内元素、按词/按字断行、行内对齐、行内块原子盒、垂直外边距折叠、列表标记、`br` 换行），`display: none` 跳过。
 - **字体**：`gofont` 内嵌 8 套字形（常规/粗体/斜体/粗斜体 × 无衬线/等宽），零外部字体文件依赖。
 - **外部资源（P1）**：`<link rel="stylesheet">` 与 `<base href>` 支持相对路径解析；`<img>` 支持 PNG/JPEG/GIF 解码、固有尺寸、HTML `width`/`height` 属性、CSS 宽高与等比缩放、加载失败时显示 `alt`。
@@ -45,10 +45,11 @@ HTML -> DOM <-> JS -> CSSOM -> Layout -> Render Tree -> Draw Commands -> ggcanva
 - **overflow 与 sticky（P5）**：`overflow: visible/hidden/auto/scroll` 容器裁剪（含嵌套裁剪与命中测试同步）、元素 `scrollTop` / `scrollLeft` 滚动偏移；`position: sticky` 按最近 `overflow` 容器或视口吸附，并受父容器约束，绘制于普通流内容之上。
 - **滚动交互闭环（P6）**：滚轮事件（像素/行/页增量，`preventDefault` 可取消）、方向键/翻页键/Home/End/Space 默认滚动、文档与内层容器滚动范围钳制、10px overlay 滚动条（不占布局宽度）、`fixed` 定位不受祖先滚动影响；命中测试与绘制共享累积滚动与裁剪交集。
 - **链接与历史导航（P6）**：`<a href>` 点击跳转（本地文件与 HTTP）、同页 `#fragment` 锚点滚动、`location` / `history` 对象、`load` / `DOMContentLoaded` / `hashchange` / `scroll` / `resize` 窗口事件；页面切换以 `pageState` 为边界重建上下文并维护历史栈。
+- **Chrome 109 高频特性（P7-A）**：自定义属性 `var(--name, fallback)` 与 `calc()`；`@media`（`min/max-width`、`min/max-height`、`orientation`、`prefers-color-scheme`、`prefers-reduced-motion`，`-dark-mode` 可模拟深色）与 `@font-face`（本地/HTTP 字体）；`min-height` / `max-height`、`aspect-ratio`；`text-indent` / `letter-spacing` / `word-spacing` / `text-overflow: ellipsis` / `text-transform` / `word-break`；`box-shadow` / `text-shadow`、`background-image`（`url()` 与 `linear-gradient()`）、`background-size` / `position` / `repeat`、`outline` / `accent-color` / `cursor`。
 
 ## JS 交互与脏标记
 
-- `document.title` / `body` / `head` / `documentElement` / `scrollingElement`、`getElementById` / `querySelector` / `querySelectorAll` / `createElement` / `createTextNode`；元素 `id` / `tagName` / `className` / `classList` / `innerHTML` / `textContent` / `children` / `parentNode` / `style.*` / `setAttribute` / `getAttribute` / `removeAttribute` / `appendChild` / `removeChild` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `click`，表单 `value` / `checked` / `disabled` / `type` / `name` / `placeholder`、`form.submit()` / `form.reset()`、`window.setTimeout` / `clearTimeout` / `setInterval` / `clearInterval`、`window.requestAnimationFrame` / `cancelAnimationFrame`、`<details>` / `<dialog>` 的 `open` 与 `show()` / `showModal()` / `close()`、`<template>.content.innerHTML`、`<canvas>.width` / `height` / `getContext('2d')`、元素 `scrollTop` / `scrollLeft` / `scrollWidth` / `scrollHeight` / `clientWidth` / `clientHeight` / `scrollIntoView()` / `getBoundingClientRect()`、`window.innerWidth` / `innerHeight` / `scrollX` / `scrollY` / `scrollTo` / `scrollBy`、`location` / `history`、`window.addEventListener`（`load` / `DOMContentLoaded` / `hashchange` / `scroll` / `resize`），以及 `window` / `console.log` 已桥接，语言基线为 ECMAScript 2022（ES13）。
+- `document.title` / `body` / `head` / `documentElement` / `scrollingElement`、`getElementById` / `querySelector` / `querySelectorAll` / `createElement` / `createTextNode`；元素 `id` / `tagName` / `className` / `classList` / `innerHTML` / `textContent` / `children` / `parentNode` / `style.*` / `setAttribute` / `getAttribute` / `removeAttribute` / `appendChild` / `removeChild` / `addEventListener` / `removeEventListener` / `focus` / `blur` / `click`，表单 `value` / `checked` / `disabled` / `type` / `name` / `placeholder`、`form.submit()` / `form.reset()`、`window.setTimeout` / `clearTimeout` / `setInterval` / `clearInterval`、`window.requestAnimationFrame` / `cancelAnimationFrame`、`<details>` / `<dialog>` 的 `open` 与 `show()` / `showModal()` / `close()`、`<template>.content.innerHTML`、`<canvas>.width` / `height` / `getContext('2d')`、元素 `scrollTop` / `scrollLeft` / `scrollWidth` / `scrollHeight` / `clientWidth` / `clientHeight` / `scrollIntoView()` / `getBoundingClientRect()`、`window.innerWidth` / `innerHeight` / `scrollX` / `scrollY` / `scrollTo` / `scrollBy`、`location` / `history`、`window.addEventListener`（`load` / `DOMContentLoaded` / `hashchange` / `scroll` / `resize`）、`getComputedStyle()`（含 `getPropertyValue`）、`firstChild` / `lastChild` / `nextSibling` / `previousSibling` / `childNodes` / `dataset` / `offsetWidth` / `offsetHeight` / `insertBefore` / `replaceChild` / `cloneNode` / `remove` / `matches` / `closest` / `getElementsByTagName` / `getElementsByClassName`、`new Event(type, options)` / `dispatchEvent` / `addEventListener` 捕获阶段与 `options.once`，以及 `window` / `console.log` 已桥接，语言基线为 ECMAScript 2022（ES13）。
 - DOM 变更后同步更新 `htmlNode` 树（保证 cascadia 选择器仍有效）并递增 `Document.Revision`，触发 `OnDirty`；渲染层在下一帧 `OnDraw` 执行重排重绘，避免整树立即重算。
 - 内联与外链 `<script>` 在页面加载后按文档顺序由 moejs 执行一次；`setTimeout` / `setInterval` 由宿主 `OnUpdate` 驱动，离屏模式可用 `-virtual-time` 推进虚拟时钟。
 
@@ -74,6 +75,8 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o gobrowser_amd64.exe .
 ./gobrowser.exe -html demo_p5_table.html -width 660 -height 460 -png p5_table.png
 ./gobrowser.exe -html demo_p5_overflow.html -width 620 -height 320 -png p5_overflow.png
 ./gobrowser.exe -html demo_p6_scroll.html -width 620 -height 340 -png p6_scroll.png
+./gobrowser.exe -html demo_p7_css.html -width 720 -height 460 -png p7_css.png
+./gobrowser.exe -html demo_p7_css.html -dark-mode -width 720 -height 460 -png p7_css_dark.png
 ./gobrowser.exe -font C:/Windows/Fonts/simhei.ttf -html demo_p4_cn.html -png p4_cn.png  # 指定单一 CJK 字体
 ./gobrowser.exe -gpu software       # 指定图形后端
 ```

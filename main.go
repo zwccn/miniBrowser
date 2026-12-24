@@ -103,6 +103,7 @@ func main() {
 	winHFlag := flag.Int("height", 600, "视口高度")
 	fontPath := flag.String("font", "", "CJK 字体文件（TTF/TTC）；留空则自动探测系统字体")
 	virtualTime := flag.Int("virtual-time", 0, "离屏模式下推进的虚拟时间（毫秒），用于执行 setTimeout/setInterval")
+	darkMode := flag.Bool("dark-mode", false, "模拟 prefers-color-scheme: dark 媒体查询")
 	flag.Parse()
 	winW, winH := *winWFlag, *winHFlag
 
@@ -235,7 +236,15 @@ func main() {
 
 		// 首次布局：使脚本（含 load/DOMContentLoaded 回调）能读取正确的滚动与几何信息。
 		vp := layout.Rect{X: 0, Y: 0, W: float64(winW), H: float64(winH)}
-		initStyles := css.NewEngineWithLoader(doc, ld, baseRef).ComputeWithViewport(doc, float64(winW), float64(winH))
+		initEnv := css.MediaEnv{ViewportW: float64(winW), ViewportH: float64(winH), DarkMode: *darkMode}
+		cssEngine := css.NewEngineWithEnv(doc, ld, baseRef, initEnv)
+		fonts.ClearCustomFonts()
+		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
+		initStyles := cssEngine.ComputeWithViewport(doc, float64(winW), float64(winH))
+		s.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
+			st, ok := initStyles[n]
+			return st, ok
+		})
 		initBox := (&layout.Engine{Measurer: fonts, Images: assets}).Layout(doc, initStyles, float64(winW), float64(winH))
 		s.disp.Viewport = &vp
 		s.disp.SetBoxTree(initBox)
@@ -280,7 +289,12 @@ func main() {
 
 	pipeline := func(w, h int) []paint.Command {
 		vp := layout.Rect{X: 0, Y: 0, W: float64(w), H: float64(h)}
-		styles := css.NewEngineWithLoader(cur.doc, cur.loader, cur.baseRef).ComputeWithViewport(cur.doc, float64(w), float64(h))
+		env := css.MediaEnv{ViewportW: float64(w), ViewportH: float64(h), DarkMode: *darkMode}
+		styles := css.NewEngineWithEnv(cur.doc, cur.loader, cur.baseRef, env).ComputeWithViewport(cur.doc, float64(w), float64(h))
+		cur.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
+			st, ok := styles[n]
+			return st, ok
+		})
 		lay := &layout.Engine{Measurer: fonts, Images: cur.assets}
 		boxTree := lay.Layout(cur.doc, styles, float64(w), float64(h))
 		cur.disp.Viewport = &vp
@@ -448,4 +462,22 @@ func handleInputEvent(disp *event.Dispatcher, ev gpucontext.InputEvent) bool {
 		}
 	}
 	return false
+}
+
+// loadFontFaces 按 @font-face 规则加载并注册页面字体。
+func loadFontFaces(fonts *render.FontBook, faces []css.FontFace, ld base.Loader, baseRef string) {
+	if fonts == nil || ld == nil || len(faces) == 0 {
+		return
+	}
+	for _, f := range faces {
+		target := base.ResolveURL(baseRef, f.Src)
+		data, err := ld.Fetch(target)
+		if err != nil {
+			log.Printf("加载 @font-face 失败 (%s): %v", target, err)
+			continue
+		}
+		if err := fonts.RegisterFontFace(data, f.Family, f.Weight, f.Style == "italic"); err != nil {
+			log.Printf("注册 @font-face 失败 (%s): %v", f.Family, err)
+		}
+	}
 }

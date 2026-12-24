@@ -182,15 +182,17 @@ func clamp01(v float64) float64 {
 }
 
 // Length 表示 CSS 长度值；Unit 为 "auto" 时由布局阶段决定。
+// Calc 非空时按多单位线性组合求值（CSS Values Level 4 calc()）。
 type Length struct {
 	Val  float64
-	Unit string // auto | px | em | rem | % | vw | vh | pt
+	Unit string // auto | calc | px | em | rem | % | vw | vh | pt
+	Calc []CalcTerm
 }
 
 // ResolveCtx 是长度换算所需的上下文。
 type ResolveCtx struct {
-	FontSize, RootFontSize          float64
-	ViewportW, ViewportH, ContainingW float64
+	FontSize, RootFontSize                    float64
+	ViewportW, ViewportH, ContainingW, ContainingH float64
 }
 
 // AutoLength 返回 auto 长度。
@@ -207,12 +209,23 @@ func (l Length) Resolve(c ResolveCtx) float64 {
 	if l.IsAuto() {
 		return 0
 	}
+	if len(l.Calc) > 0 {
+		sum := 0.0
+		for _, t := range l.Calc {
+			sum += (Length{Val: t.Val, Unit: t.Unit}).resolveSingle(c)
+		}
+		return sum
+	}
+	return l.resolveSingle(c)
+}
+
+func (l Length) resolveSingle(c ResolveCtx) float64 {
 	root := c.RootFontSize
 	if root <= 0 {
 		root = 16
 	}
 	switch l.Unit {
-	case "px":
+	case "px", "", "calc":
 		return l.Val
 	case "pt":
 		return l.Val * 96 / 72
@@ -231,10 +244,16 @@ func (l Length) Resolve(c ResolveCtx) float64 {
 	}
 }
 
-// parseLength 解析 CSS 长度（含 em/rem/%/vw/vh/pt 与关键字）。
+// parseLength 解析 CSS 长度（含 calc()、em/rem/%/vw/vh/pt 与关键字）。
 func parseLength(s string) (Length, bool) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" {
+		return Length{}, false
+	}
+	if strings.HasPrefix(s, "calc(") {
+		if terms, ok := parseCalc(s); ok {
+			return Length{Unit: "calc", Calc: terms}, true
+		}
 		return Length{}, false
 	}
 	if s == "auto" {
@@ -344,6 +363,7 @@ type ComputedStyle struct {
 	FontWeight      int // 400 常规，700 粗体
 	FontStyle       string // "normal" | "italic"
 	FontFamily      string // "sans-serif" | "monospace"
+	FontFamilyRaw   string // 原始 font-family 列表（用于 @font-face 匹配）
 	Display         string // "block" | "inline" | "inline-block" | "list-item" | "none"
 	Margin          Edges
 	Padding         Edges
@@ -351,11 +371,14 @@ type ComputedStyle struct {
 	Height          Length
 	MinWidth        Length
 	MaxWidth        Length
+	MinHeight       Length
+	MaxHeight       Length
 	BoxSizing       string // "content-box" | "border-box"
 	BorderWidth     float64
 	BorderStyle     string
 	BorderColor     Color
 	BorderRadius    float64
+	AspectRatio     float64 // width / height，0 表示 auto
 	LineHeight      float64 // 行高倍数
 	TextAlign       string // "left" | "center" | "right"
 	TextDecoration  string // "none" | "underline" | "line-through" | "overline"
@@ -364,6 +387,28 @@ type ComputedStyle struct {
 	Visibility      string // "visible" | "hidden"
 	Opacity         float64
 	ListStyle       string // "none" | "disc" | "circle" | "square" | "decimal" | ...
+
+	// CSS Text / Background / Box Decoration（P7-A）
+	TextIndent      Length
+	LetterSpacing   Length
+	WordSpacing     Length
+	TextOverflow    string // "clip" | "ellipsis"
+	TextTransform   string // "none" | "uppercase" | "lowercase" | "capitalize"
+	WordBreak       string // "normal" | "break-all" | "keep-all"
+	OverflowWrap    string // "normal" | "break-word" | "anywhere"
+	Shadows         []Shadow // box-shadow
+	TextShadows     []Shadow // text-shadow
+	BackgroundImage BackgroundImage
+	BackgroundSize  BackgroundSize
+	BackgroundPos   BackgroundPosition
+	BackgroundRepeat BackgroundRepeat
+	OutlineStyle    string
+	OutlineWidth    float64
+	OutlineColor    Color
+	OutlineOffset   float64
+	AccentColor     Color
+	HasAccentColor  bool
+	Cursor          string
 
 	// CSS 2.1 Positioned Layout / Float（均非继承）
 	Position   string // "static" | "relative" | "absolute" | "fixed"
@@ -407,6 +452,7 @@ func DefaultStyle() ComputedStyle {
 		FontWeight:     400,
 		FontStyle:      "normal",
 		FontFamily:     "sans-serif",
+		FontFamilyRaw:  "sans-serif",
 		Display:        "inline",
 		Margin:         ZeroEdges(),
 		Padding:        ZeroEdges(),
@@ -432,6 +478,15 @@ func DefaultStyle() ComputedStyle {
 		TableLayout:    "auto",
 		BorderCollapse: "separate",
 		Overflow:       "visible",
+		TextOverflow:   "clip",
+		TextTransform:  "none",
+		WordBreak:      "normal",
+		OverflowWrap:   "normal",
+		BackgroundImage: BackgroundImage{Kind: "none"},
+		BackgroundSize:  BackgroundSize{Kind: "auto"},
+		BackgroundRepeat: BackgroundRepeat{X: true, Y: true},
+		OutlineStyle:   "none",
+		Cursor:         "auto",
 
 		FlexDirection:  "row",
 		FlexWrap:       "nowrap",
@@ -521,28 +576,9 @@ func splitSemicolons(s string) []string {
 	return out
 }
 
-// ParseStylesheet 解析 <style> 中的规则集，忽略 @ 规则与注释。
+// ParseStylesheet 解析 <style> 中的规则集（默认媒体环境）。
 func ParseStylesheet(src string) []Rule {
-	src = stripComments(src)
-	var rules []Rule
-	for _, block := range splitTopLevel(src, '{', '}') {
-		head, body, ok := strings.Cut(block, "{")
-		if !ok {
-			continue
-		}
-		head = strings.TrimSpace(head)
-		if head == "" || strings.HasPrefix(head, "@") {
-			continue
-		}
-		body = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "}"))
-		for _, sel := range splitCommas(head) {
-			sel = strings.TrimSpace(sel)
-			if sel != "" {
-				rules = append(rules, Rule{Selector: sel, Decls: ParseDeclarations(body)})
-			}
-		}
-	}
-	return rules
+	return ParseStylesheetWithEnv(src, DefaultMediaEnv())
 }
 
 func splitCommas(s string) []string {
@@ -620,6 +656,17 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 				s.Color = col
 			}
 		case "background", "background-color":
+			if d.Property == "background" {
+				img := ParseBackgroundImage(v)
+				if img.Kind != "none" {
+					s.BackgroundImage = img
+				}
+				if strings.Contains(strings.ToLower(v), "no-repeat") ||
+					strings.Contains(strings.ToLower(v), "repeat-x") ||
+					strings.Contains(strings.ToLower(v), "repeat-y") {
+					s.BackgroundRepeat = ParseBackgroundRepeat(v)
+				}
+			}
 			if v == "none" {
 				s.BackgroundColor = Color{}
 			} else if col, ok := ParseColor(v); ok {
@@ -649,6 +696,7 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 				s.FontStyle = "normal"
 			}
 		case "font-family":
+			s.FontFamilyRaw = v
 			low := strings.ToLower(v)
 			switch {
 			case strings.Contains(low, "mono"), strings.Contains(low, "courier"), strings.Contains(low, "consolas"):
@@ -799,6 +847,7 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			}
 		}
 		applyP3Property(s, d.Property, v, ctx)
+		applyP7Property(s, d.Property, v, ctx)
 	}
 }
 

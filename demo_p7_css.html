@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>miniBrowser P7-A · Chrome 109 高频特性</title>
+<style>
+  :root { --brand: #1e5eff; --gap: 12px; --pad: calc(var(--gap) * 2); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font-family: "Segoe UI", sans-serif; color: #1b2430; background: #f5f7fb; }
+  h1 { margin: 0 0 14px; font-size: 22px; letter-spacing: 1px; text-shadow: 1px 2px 3px rgba(30,94,255,.25); }
+  .row { display: flex; gap: 16px; margin-bottom: 16px; }
+  .card {
+    width: calc(50% - var(--pad));
+    padding: 14px; border: 1px solid #d7e0ef; border-radius: 10px; background: #fff;
+    box-shadow: 4px 6px 14px rgba(20,40,80,.18); min-height: 128px;
+  }
+  .card h2 { margin: 0 0 8px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; }
+  .a { width: calc(50% - var(--pad)); background: linear-gradient(135deg, #2b7fff 0%, #7b4dff 100%); color: #fff; }
+  .b { width: calc(50% - var(--pad)); background: linear-gradient(90deg, #ff9a44, #ff3d77); color: #fff; }
+  .p { margin: 0; text-indent: 2em; letter-spacing: 1px; word-spacing: 3px; line-height: 1.5; }
+  .ellipsis { width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+              outline: 2px dashed #1e5eff; outline-offset: 3px; }
+  .ratio { width: 160px; aspect-ratio: 16 / 9; background: linear-gradient(45deg, #12b886, #20c997);
+           border-radius: 8px; color: #fff; padding: 8px; min-height: 90px; max-height: 140px; }
+  .check { accent-color: #ff3d77; }
+  #out { font-family: monospace; font-size: 12px; color: #1b2430; background: #eef3ff; padding: 8px; border-radius: 6px; }
+  @media (min-width: 600px) and (prefers-color-scheme: light) {
+    .media-note { color: #0a7f5a; font-weight: 700; }
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #121826; color: #e8eef8; }
+    .card { background: #1e2638; border-color: #34415c; }
+  }
+</style>
+</head>
+<body>
+<h1>P7-A · Chrome 109 高频特性演示</h1>
+<div class="row">
+  <div class="card a">
+    <h2>calc() + var() + gradient</h2>
+    <p class="p">width: calc(50% - var(--pad))，文本首行缩进 2em，字距 1px，并带 text-shadow。</p>
+  </div>
+  <div class="card b">
+    <h2>box-shadow + outline</h2>
+    <p class="ellipsis">这是一段很长很长会被省略号截断的文本内容</p>
+    <p class="media-note">@media 条件规则已生效</p>
+  </div>
+</div>
+<div class="row">
+  <div class="card">
+    <h2>aspect-ratio &amp; min/max-height</h2>
+    <div class="ratio">16:9</div>
+  </div>
+  <div class="card">
+    <h2>getComputedStyle / DOM / Event</h2>
+    <label><input class="check" type="checkbox" checked> accent-color</label>
+    <div id="out">waiting...</div>
+  </div>
+</div>
+<script>
+  const card = document.querySelector('.a');
+  const cs = getComputedStyle(card);
+  let fired = 0;
+  document.getElementById('out').addEventListener('custom-ping', () => fired++, true);
+  document.getElementById('out').dispatchEvent(new Event('custom-ping', { bubbles: true }));
+  const clone = card.cloneNode(false);
+  clone.remove();
+  document.getElementById('out').textContent =
+    'background=' + cs.backgroundImage + ' | letterSpacing=' + cs.letterSpacing +
+    ' | events=' + fired + ' | children=' + document.body.children.length;
+</script>
+</body>
+</html>

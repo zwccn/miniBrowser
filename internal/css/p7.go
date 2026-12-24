@@ -1,0 +1,132 @@
+package css
+
+import "strings"
+
+// applyP7Property 应用 P7-A 新增的 CSS 属性（Chrome 109 高频子集）。
+func applyP7Property(s *ComputedStyle, prop, raw string, ctx ResolveCtx) {
+	v := strings.TrimSpace(raw)
+	switch prop {
+	case "min-height":
+		if l, ok := parseLength(v); ok {
+			s.MinHeight = l
+		}
+	case "max-height":
+		if l, ok := parseLength(v); ok {
+			s.MaxHeight = l
+		}
+	case "text-indent":
+		if l, ok := parseLength(v); ok {
+			s.TextIndent = l
+		}
+	case "letter-spacing":
+		if l, ok := parseLength(v); ok {
+			s.LetterSpacing = l
+		}
+	case "word-spacing":
+		if l, ok := parseLength(v); ok {
+			s.WordSpacing = l
+		}
+	case "text-overflow":
+		low := strings.ToLower(v)
+		if low == "ellipsis" || low == "clip" {
+			s.TextOverflow = low
+		}
+	case "text-transform":
+		switch strings.ToLower(v) {
+		case "none", "uppercase", "lowercase", "capitalize":
+			s.TextTransform = strings.ToLower(v)
+		}
+	case "word-break":
+		switch strings.ToLower(v) {
+		case "normal", "break-all", "keep-all":
+			s.WordBreak = strings.ToLower(v)
+		}
+	case "overflow-wrap", "word-wrap":
+		switch strings.ToLower(v) {
+		case "normal", "break-word", "anywhere":
+			s.OverflowWrap = strings.ToLower(v)
+		}
+	case "box-shadow":
+		s.Shadows = ParseShadows(v)
+	case "text-shadow":
+		s.TextShadows = ParseShadows(v)
+	case "background-image":
+		s.BackgroundImage = ParseBackgroundImage(v)
+	case "background-size":
+		s.BackgroundSize = ParseBackgroundSize(v)
+	case "background-position":
+		s.BackgroundPos = ParseBackgroundPosition(v)
+	case "background-repeat":
+		s.BackgroundRepeat = ParseBackgroundRepeat(v)
+	case "outline":
+		fields := strings.Fields(v)
+		for _, f := range fields {
+			low := strings.ToLower(f)
+			if validBorderStyle(low) {
+				s.OutlineStyle = low
+				continue
+			}
+			if l, ok := parseLength(low); ok {
+				s.OutlineWidth = l.Resolve(ctx)
+				continue
+			}
+			if col, ok := ParseColor(f); ok {
+				s.OutlineColor = col
+			}
+		}
+		if s.OutlineStyle == "none" {
+			s.OutlineWidth = 0
+		} else if s.OutlineWidth == 0 {
+			s.OutlineWidth = 3 // medium
+		}
+	case "outline-width":
+		if l, ok := parseLength(v); ok {
+			s.OutlineWidth = l.Resolve(ctx)
+		}
+	case "outline-style":
+		if validBorderStyle(v) {
+			s.OutlineStyle = strings.ToLower(v)
+		}
+	case "outline-color":
+		if col, ok := ParseColor(v); ok {
+			s.OutlineColor = col
+		} else if strings.EqualFold(v, "invert") {
+			s.OutlineColor = Color{0, 0, 0, 1}
+		}
+	case "outline-offset":
+		if l, ok := parseLength(v); ok {
+			s.OutlineOffset = l.Resolve(ctx)
+		}
+	case "accent-color":
+		if strings.EqualFold(v, "auto") {
+			s.HasAccentColor = false
+		} else if col, ok := ParseColor(v); ok {
+			s.AccentColor = col
+			s.HasAccentColor = true
+		}
+	case "cursor":
+		low := strings.ToLower(v)
+		switch low {
+		case "auto", "default", "pointer", "text", "move", "wait", "help", "not-allowed", "grab", "grabbing", "crosshair", "progress":
+			s.Cursor = low
+		}
+	case "aspect-ratio":
+		low := strings.ToLower(v)
+		if low == "auto" || low == "" {
+			s.AspectRatio = 0
+			break
+		}
+		parts := strings.Split(low, "/")
+		if len(parts) == 1 {
+			if f, ok := parseCSSFloat(parts[0]); ok && f > 0 {
+				s.AspectRatio = f
+			}
+		} else if len(parts) == 2 {
+			w, ok1 := parseCSSFloat(strings.TrimSpace(parts[0]))
+			h, ok2 := parseCSSFloat(strings.TrimSpace(parts[1]))
+			if ok1 && ok2 && w > 0 && h > 0 {
+				s.AspectRatio = w / h
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ package render
 import (
 	"image"
 	"math"
+	"strings"
 	"sync"
 
 	"github.com/gogpu/gg"
@@ -27,6 +28,7 @@ import (
 type FontBook struct {
 	sources map[fontKey]*text.FontSource
 	cjk     map[bool]*text.FontSource
+	custom  map[string]*text.FontSource // @font-face 自定义字体：family|weightClass|italic
 	mu      sync.Mutex
 	faces   map[faceKey]text.Face
 }
@@ -34,8 +36,9 @@ type FontBook struct {
 type fontKey struct{ bold, italic, mono bool }
 
 type faceKey struct {
-	size                 float64
-	bold, italic, mono   bool
+	size               float64
+	bold, italic, mono bool
+	family             string
 }
 
 // NewFontBook 使用 gofont 内嵌 TTF 初始化，并自动探测系统 CJK 字体（若存在）。
@@ -50,6 +53,7 @@ func NewFontBookWithCJK(cjkPath string) (*FontBook, error) {
 	fb := &FontBook{
 		sources: make(map[fontKey]*text.FontSource),
 		cjk:     loadCJKSources(cjkPath),
+		custom:  make(map[string]*text.FontSource),
 		faces:   make(map[faceKey]text.Face),
 	}
 	ttfs := map[fontKey][]byte{
@@ -85,16 +89,25 @@ func (fb *FontBook) Face(size float64, bold bool) text.Face {
 
 // FaceStyled 返回指定字号、字重、斜体、等宽的字体 Face（带缓存）。
 func (fb *FontBook) FaceStyled(size float64, bold, italic, mono bool) text.Face {
+	return fb.FaceStyledFamily(size, bold, italic, mono, "")
+}
+
+// FaceStyledFamily 额外按 CSS font-family 列表优先匹配 @font-face 注册的字体。
+func (fb *FontBook) FaceStyledFamily(size float64, bold, italic, mono bool, family string) text.Face {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
-	k := faceKey{size: size, bold: bold, italic: italic, mono: mono}
+	family = normalizeFamily(family)
+	k := faceKey{size: size, bold: bold, italic: italic, mono: mono, family: family}
 	if f, ok := fb.faces[k]; ok {
 		return f
 	}
 	if size < 1 {
 		size = 1
 	}
-	src := fb.sources[fontKey{bold, italic, mono}]
+	src := fb.customFace(family, bold, italic)
+	if src == nil {
+		src = fb.sources[fontKey{bold, italic, mono}]
+	}
 	if src == nil {
 		src = fb.sources[fontKey{false, false, false}]
 	}
@@ -107,6 +120,72 @@ func (fb *FontBook) FaceStyled(size float64, bold, italic, mono bool) text.Face 
 	}
 	fb.faces[k] = f
 	return f
+}
+
+// RegisterFontFace 注册一条 @font-face 字体字节数据（TTF/OTF/TTC）。
+func (fb *FontBook) RegisterFontFace(data []byte, family string, weight int, italic bool) error {
+	src, err := text.NewFontSource(data)
+	if err != nil {
+		return err
+	}
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	if fb.custom == nil {
+		fb.custom = make(map[string]*text.FontSource)
+	}
+	key := strings.ToLower(strings.Trim(strings.TrimSpace(family), `"'`)) + "|" +
+		map[bool]string{true: "bold", false: "normal"}[weight >= 600] + "|" +
+		map[bool]string{true: "italic", false: "normal"}[italic]
+	if old, ok := fb.custom[key]; ok && old != src {
+		_ = old.Close()
+	}
+	fb.custom[key] = src
+	fb.faces = make(map[faceKey]text.Face)
+	return nil
+}
+
+// ClearCustomFonts 释放并清空页面级 @font-face 字体。
+func (fb *FontBook) ClearCustomFonts() {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	for _, src := range fb.custom {
+		_ = src.Close()
+	}
+	fb.custom = make(map[string]*text.FontSource)
+	fb.faces = make(map[faceKey]text.Face)
+}
+
+func normalizeFamily(family string) string {
+	family = strings.TrimSpace(family)
+	if idx := strings.IndexByte(family, ','); idx >= 0 {
+		family = family[:idx]
+	}
+	return strings.ToLower(strings.Trim(strings.TrimSpace(family), `"'`))
+}
+
+func (fb *FontBook) customFace(family string, bold, italic bool) *text.FontSource {
+	if family == "" || len(fb.custom) == 0 {
+		return nil
+	}
+	w := "normal"
+	if bold {
+		w = "bold"
+	}
+	it := "normal"
+	if italic {
+		it = "italic"
+	}
+	for _, cand := range []string{
+		family + "|" + w + "|" + it,
+		family + "|normal|" + it,
+		family + "|" + w + "|normal",
+		family + "|normal|normal",
+	} {
+		if src := fb.custom[cand]; src != nil {
+			return src
+		}
+	}
+	return nil
 }
 
 // Close 释放字体资源。
@@ -124,6 +203,13 @@ func (fb *FontBook) Close() {
 			closed[src] = true
 		}
 	}
+	for _, src := range fb.custom {
+		if !closed[src] {
+			_ = src.Close()
+			closed[src] = true
+		}
+	}
+	fb.custom = nil
 	fb.sources = nil
 	fb.cjk = nil
 	fb.faces = nil
@@ -232,9 +318,16 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)
 			_ = cc.Fill()
 		case paint.CmdText:
-			cc.SetFont(fonts.FaceStyled(cmd.FontSize, cmd.Bold, cmd.Italic, cmd.Mono))
 			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移
-			cc.DrawString(cmd.Text, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
+			drawTextRun(cc, fonts, cmd, cmd.Color, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
+		case paint.CmdTextShadow:
+			drawTextShadow(cc, fonts, cmd)
+		case paint.CmdShadow:
+			drawBoxShadow(cc, cmd)
+		case paint.CmdBackground:
+			drawBackground(cc, cmd)
+		case paint.CmdOutline:
+			drawOutline(cc, cmd)
 		case paint.CmdLine:
 			cc.SetLineWidth(cmd.LineWidth)
 			cc.DrawLine(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X+cmd.Rect.W, cmd.Rect.Y)

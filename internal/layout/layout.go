@@ -66,6 +66,7 @@ type Box struct {
 	MarkerX      float64
 	MarkerY      float64
 	Image        image.Image // <img> 替换元素图片
+	Background   image.Image // CSS background-image: url(...)
 	ImageAlt     string      // 图片加载失败时的替代文本
 	Control      ControlKind // 表单控件类型
 	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
@@ -203,6 +204,7 @@ type flowCtx struct {
 
 	prevBottomMargin float64 // 上一个块级子节点的下外边距（用于折叠）
 	canCollapse      bool    // 当前容器是否允许与相邻子节点折叠
+	indentDone       bool    // 当前行是否已应用 text-indent
 }
 
 // lineBounds 返回当前行在浮动避让后的可用左右边界（绝对坐标）。
@@ -289,6 +291,12 @@ func (s *layoutSession) layoutBox(b *Box, originX, originY, availW, viewportH fl
 func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, viewportH float64, ctx css.ResolveCtx, forcedH float64) {
 	defer s.applyOverflowClip(b)
 	defer s.applyRelativeOffset(b)
+	defer s.finalizeBoxHeight(b, ctx)
+	if b.Style.BackgroundImage.Kind == "url" && s.Engine != nil && s.Engine.Images != nil {
+		if img, _, _, ok := s.Engine.Images.LoadImage(b.Style.BackgroundImage.URL); ok {
+			b.Background = img
+		}
+	}
 	fc := &flowCtx{
 		x: contentX, y: contentY, contentW: contentW,
 		inlineX: contentX, inlineY: contentY,
@@ -586,6 +594,18 @@ func (s *layoutSession) layoutTextInline(tb *Box, fc *flowCtx) []*Box {
 	if tb.Text == "" {
 		return nil
 	}
+	// text-overflow 作用于块容器，需从父盒继承至文本节点供截断判断。
+	if tb.Parent != nil && tb.Style.TextOverflow == "clip" {
+		tb.Style.TextOverflow = tb.Parent.Style.TextOverflow
+	}
+	switch tb.Style.TextTransform {
+	case "uppercase":
+		tb.Text = strings.ToUpper(tb.Text)
+	case "lowercase":
+		tb.Text = strings.ToLower(tb.Text)
+	case "capitalize":
+		tb.Text = capitalizeWords(tb.Text)
+	}
 	lineH := tb.Style.FontSize * tb.Style.LineHeight
 	if lineH <= 0 {
 		lineH = tb.Style.FontSize * 1.2
@@ -616,7 +636,27 @@ func (s *layoutSession) layoutTextInline(tb *Box, fc *flowCtx) []*Box {
 		return pieces
 	}
 
+	// text-indent 仅作用于块内首行首个文本片段
+	if !fc.indentDone && len(fc.lineBoxes) == 0 && fc.inlineX <= left {
+		if indent := tb.Style.TextIndent.Resolve(fc.ctx); indent > 0 {
+			fc.inlineX += indent
+		}
+		fc.indentDone = true
+	}
 	chunks := splitTextChunks(tb.Text, preserve)
+	if tb.Style.WordBreak == "break-all" {
+		var split []string
+		for _, ch := range chunks {
+			if strings.TrimSpace(ch) == "" {
+				split = append(split, ch)
+				continue
+			}
+			for _, r := range ch {
+				split = append(split, string(r))
+			}
+		}
+		chunks = split
+	}
 	var pending string
 	emitPending := func() {
 		if pending == "" {
@@ -676,6 +716,25 @@ func (s *layoutSession) placeTextPiece(tb *Box, text string, fc *flowCtx, lineH 
 	if fc.inlineX < left {
 		fc.inlineX = left
 	}
+	// text-overflow: ellipsis 在 nowrap 单行溢出时截断并追加省略号
+	if tb.Style.TextOverflow == "ellipsis" && (tb.Style.WhiteSpace == "nowrap" || tb.Style.WhiteSpace == "pre") {
+		avail := right - fc.inlineX
+		if w > avail+0.5 && avail > 0 {
+			ellipsisW, _ := s.measure("…", tb.Style)
+			limit := avail - ellipsisW
+			runes := []rune(text)
+			cut := len(runes)
+			for cut > 0 {
+				cw, _ := s.measure(string(runes[:cut]), tb.Style)
+				if cw <= limit {
+					break
+				}
+				cut--
+			}
+			text = string(runes[:cut]) + "…"
+			w, h = s.measure(text, tb.Style)
+		}
+	}
 	if !reuse && fc.inlineX > left && fc.inlineX+w > right {
 		flushInline(fc)
 		left, right = fc.lineBounds()
@@ -705,6 +764,26 @@ func (s *layoutSession) placeTextPiece(tb *Box, text string, fc *flowCtx, lineH 
 		fc.inlineMaxH = h
 	}
 	return piece
+}
+
+// capitalizeWords 将每个单词首字母转为大写（text-transform: capitalize 近似）。
+func capitalizeWords(s string) string {
+	var b strings.Builder
+	start := true
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			start = true
+			b.WriteRune(r)
+			continue
+		}
+		if start {
+			b.WriteRune(unicode.ToUpper(r))
+			start = false
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // splitTextChunks 按空白边界切分文本，空白保留在前一个词尾。
@@ -787,6 +866,7 @@ func flushInline(fc *flowCtx) {
 	}
 	fc.lineBoxes = nil
 	fc.wrappers = nil
+	fc.indentDone = false
 	if fc.inlineMaxH > 0 {
 		fc.y += fc.inlineMaxH
 		fc.inlineMaxH = 0
@@ -845,13 +925,38 @@ func (e *Engine) inlineSize(b *Box) (float64, float64) {
 }
 
 func (e *Engine) measure(s string, st css.ComputedStyle) (float64, float64) {
+	var w, h float64
 	if sm, ok := e.Measurer.(StyledMeasurer); ok {
-		return sm.MeasureTextStyled(s, st.FontSize, st.FontWeight, st.FontStyle == "italic", st.FontFamily == "monospace")
+		w, h = sm.MeasureTextStyled(s, st.FontSize, st.FontWeight, st.FontStyle == "italic", st.FontFamily == "monospace")
+	} else if e.Measurer == nil {
+		w, h = float64(len(s))*st.FontSize*0.5, st.FontSize*st.LineHeight
+	} else {
+		w, h = e.Measurer.MeasureText(s, st.FontSize, st.FontWeight)
 	}
-	if e.Measurer == nil {
-		return float64(len(s)) * st.FontSize * 0.5, st.FontSize * st.LineHeight
+	if !st.LetterSpacing.IsAuto() || !st.WordSpacing.IsAuto() {
+		ctx := css.ResolveCtx{FontSize: st.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600}
+		extra := float64(len([]rune(s))) * st.LetterSpacing.Resolve(ctx)
+		extra += float64(strings.Count(s, " ")) * st.WordSpacing.Resolve(ctx)
+		w += extra
 	}
-	return e.Measurer.MeasureText(s, st.FontSize, st.FontWeight)
+	return w, h
+}
+
+// finalizeBoxHeight 在内容布局完成后应用 aspect-ratio 与 min/max-height 约束。
+func (s *layoutSession) finalizeBoxHeight(b *Box, ctx css.ResolveCtx) {
+	if b.Style.AspectRatio > 0 && b.Style.Height.IsAuto() && b.Rect.W > 0 {
+		b.Rect.H = b.Rect.W / b.Style.AspectRatio
+	}
+	if !b.Style.MinHeight.IsAuto() {
+		if h := b.Style.MinHeight.Resolve(ctx); h > b.Rect.H {
+			b.Rect.H = h
+		}
+	}
+	if !b.Style.MaxHeight.IsAuto() {
+		if h := b.Style.MaxHeight.Resolve(ctx); h < b.Rect.H {
+			b.Rect.H = h
+		}
+	}
 }
 
 func (b *Box) outerWidth() float64 {
