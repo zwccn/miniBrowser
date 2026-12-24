@@ -52,8 +52,9 @@ type MoeEngine struct {
 	nextRAF        int
 	rafTimers      map[int]int
 
-	styleProvider func(*dom.Node) (css.ComputedStyle, bool)
-	datasetObjs   map[*dom.Node]*engine.Object
+	styleProvider       func(*dom.Node) (css.ComputedStyle, bool)
+	datasetObjs         map[*dom.Node]*engine.Object
+	datasetProxyFactory moejs.Value // DOMStringMap Proxy 工厂
 	customEvents  map[*engine.Object]*event.Event
 
 	Store   StorageBackend          // 可选：localStorage / cookie 持久化后端
@@ -97,6 +98,7 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	e.installStorageAPI(winObj, docObj)
 	e.installObservers(winObj)
 	e.installFetchAPI(winObj)
+	e.installDatasetProxy()
 	return e
 }
 

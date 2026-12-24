@@ -84,9 +84,11 @@ type Command struct {
 	HasPlaceholderColor bool
 
 	// CmdSelectPopup 下拉弹层
-	SelectOptions  []string
-	SelectSelected int
-	SelectItemH    float64
+	SelectOptions      []string
+	SelectSelected     int
+	SelectItemH        float64
+	SelectScrollOffset int
+	SelectTotal        int
 
 	// CSS transform（P7-B）
 	Transform    [6]float64

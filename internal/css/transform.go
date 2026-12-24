@@ -54,6 +54,29 @@ func (m Matrix2D) AroundOrigin(ox, oy float64) Matrix2D {
 	return translationMatrix(ox, oy).Mul(m).Mul(translationMatrix(-ox, -oy))
 }
 
+// Apply 将仿射矩阵作用于点 (x, y)，返回变换后的坐标。
+func (m Matrix2D) Apply(x, y float64) (float64, float64) {
+	return m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]
+}
+
+// Inverse 返回 2D 仿射矩阵的逆矩阵；行列式接近 0（不可逆）时返回 ok=false。
+func (m Matrix2D) Inverse() (Matrix2D, bool) {
+	det := m[0]*m[3] - m[1]*m[2]
+	if math.Abs(det) < 1e-10 {
+		return identityMatrix, false
+	}
+	inv := 1 / det
+	return Matrix2D{
+		m[3] * inv,
+		-m[1] * inv,
+		-m[2] * inv,
+		m[0] * inv,
+		(m[2]*m[5] - m[3]*m[4]) * inv,
+		(m[1]*m[4] - m[0]*m[5]) * inv,
+	}, true
+}
+
+
 // applyTransformFunction 解析单个 CSS transform 函数并左乘到 acc。
 func applyTransformFunction(acc Matrix2D, fn, args string, ctx ResolveCtx, refW, refH float64) Matrix2D {
 	parts := splitCommas(args)

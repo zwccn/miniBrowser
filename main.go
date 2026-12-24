@@ -408,6 +408,7 @@ func main() {
 				Kind: paint.CmdSelectPopup,
 				Rect: paint.Rect{X: pop.Rect.X, Y: pop.Rect.Y, W: pop.Rect.W, H: pop.Rect.H},
 				SelectOptions: pop.Options, SelectSelected: pop.Selected, SelectItemH: pop.ItemH,
+				SelectScrollOffset: pop.ScrollOffset, SelectTotal: pop.Total,
 			})
 		}
 		return cmds

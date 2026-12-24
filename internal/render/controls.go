@@ -128,10 +128,7 @@ func drawSelectPopup(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 	cc.SetFont(face)
 	for i, label := range cmd.SelectOptions {
 		y := r.Y + float64(i)*itemH
-		if i >= len(cmd.SelectOptions) {
-			break
-		}
-		if i == cmd.SelectSelected {
+		if i+cmd.SelectScrollOffset == cmd.SelectSelected {
 			cc.SetRGBA(0.18, 0.49, 0.91, 1)
 			cc.DrawRectangle(r.X+1, y+1, r.W-2, itemH-2)
 			_ = cc.Fill()
@@ -140,5 +137,18 @@ func drawSelectPopup(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 			cc.SetRGBA(0.12, 0.15, 0.2, 1)
 		}
 		cc.DrawString(label, r.X+8, y+itemH*0.72)
+	}
+	// 选项多于可见行数时绘制右侧滚动指示条。
+	if cmd.SelectTotal > len(cmd.SelectOptions) && len(cmd.SelectOptions) > 0 {
+		visible := len(cmd.SelectOptions)
+		trackH := r.H - 4
+		thumbH := trackH * float64(visible) / float64(cmd.SelectTotal)
+		if thumbH < 12 {
+			thumbH = 12
+		}
+		pos := float64(cmd.SelectScrollOffset) / float64(cmd.SelectTotal-visible) * (trackH - thumbH)
+		cc.SetRGBA(0.55, 0.59, 0.65, 0.75)
+		cc.DrawRectangle(r.X+r.W-5, r.Y+2+pos, 3, thumbH)
+		_ = cc.Fill()
 	}
 }

@@ -248,64 +248,6 @@ func (e *MoeEngine) cloneDomNode(n *dom.Node, deep bool) *dom.Node {
 	return clone
 }
 
-// datasetValue 构造 DOMStringMap 近似对象，映射 data-* 属性与 camelCase 键。
-func (e *MoeEngine) datasetValue(n *dom.Node) moejs.Value {
-	if e.datasetObjs == nil {
-		e.datasetObjs = make(map[*dom.Node]*engine.Object)
-	}
-	if obj, ok := e.datasetObjs[n]; ok {
-		return engine.ObjectValue(obj)
-	}
-	obj := e.rt.Realm().NewObject()
-	e.datasetObjs[n] = obj
-	for k := range n.Attr {
-		if strings.HasPrefix(k, "data-") && len(k) > 5 {
-			e.defineDatasetAccessor(obj, n, kebabToCamel(k[5:]), k)
-		}
-	}
-	return engine.ObjectValue(obj)
-}
-
-func (e *MoeEngine) defineDatasetAccessor(obj *engine.Object, n *dom.Node, jsKey, attrKey string) {
-	e.defineAccessor(obj, jsKey,
-		func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
-			return moejs.String(n.AttrValue(attrKey)), nil
-		},
-		func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			if len(args) > 0 && e.doc != nil {
-				e.doc.SetAttribute(n, attrKey, args[0].String())
-			}
-			return moejs.Undefined(), nil
-		})
-}
-
-// SyncDataset 在 SetAttribute 后为新增的 data-* 属性补充 dataset 访问器。
-func (e *MoeEngine) SyncDataset(n *dom.Node, key string) {
-	obj := e.datasetObjs[n]
-	if obj == nil || !strings.HasPrefix(key, "data-") || len(key) <= 5 {
-		return
-	}
-	e.defineDatasetAccessor(obj, n, kebabToCamel(key[5:]), key)
-}
-
-func kebabToCamel(s string) string {
-	var b strings.Builder
-	upper := false
-	for _, r := range s {
-		if r == '-' {
-			upper = true
-			continue
-		}
-		if upper {
-			b.WriteRune(unicode.ToUpper(r))
-			upper = false
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 // SetStyleProvider 注入当前帧的 ComputedStyle 查询回调，供 getComputedStyle 使用。
 func (e *MoeEngine) SetStyleProvider(fn func(*dom.Node) (css.ComputedStyle, bool)) {
 	e.styleProvider = fn

@@ -77,6 +77,7 @@ type Dispatcher struct {
 	OnInvalid       func(*dom.Node)   // 可选：表单校验失败时通知宿主
 	OnSmoothScroll  func(*dom.Node, float64, float64) // 可选：scroll-behavior: smooth 的插值滚动钩子
 	OpenSelect      *dom.Node         // 当前展开的 <select> 下拉菜单
+	SelectScroll    int               // 下拉弹层当前滚动偏移（选项索引）
 	defaultValues   map[*dom.Node]string
 	customValidity  map[*dom.Node]string
 	boxByNode       map[*dom.Node]*layout.Box
@@ -199,7 +200,7 @@ func (d *Dispatcher) RemoveListener(n *dom.Node, typ string, id uint64) {
 
 // HitTest 返回包含坐标 (x, y) 的最深可见元素节点。
 func (d *Dispatcher) HitTest(x, y float64) *dom.Node {
-	return hitTestBox(d.Root, x, y, nil, 0, 0, d.Viewport)
+	return hitTestBox(d.Root, x, y, nil, 0, 0, d.Viewport, true)
 }
 
 func intersectRect(a, b *layout.Rect) *layout.Rect {
@@ -224,26 +225,79 @@ func intersectRect(a, b *layout.Rect) *layout.Rect {
 	return &layout.Rect{X: x, Y: y, W: r - x, H: bottom - y}
 }
 
-func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY float64, viewport *layout.Rect) *dom.Node {
+// inverseTransformRect 返回矩形经逆仿射矩阵变换后的轴对齐包围盒。
+func inverseTransformRect(r *layout.Rect, inv css.Matrix2D) *layout.Rect {
+	if r == nil {
+		return nil
+	}
+	xs := [4]float64{r.X, r.X + r.W, r.X, r.X + r.W}
+	ys := [4]float64{r.Y, r.Y, r.Y + r.H, r.Y + r.H}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for i := 0; i < 4; i++ {
+		px, py := inv.Apply(xs[i], ys[i])
+		if px < minX {
+			minX = px
+		}
+		if px > maxX {
+			maxX = px
+		}
+		if py < minY {
+			minY = py
+		}
+		if py > maxY {
+			maxY = py
+		}
+	}
+	return &layout.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}
+}
+
+func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY float64, viewport *layout.Rect, isRoot bool) *dom.Node {
 	if b == nil {
 		return nil
 	}
 	if b.Style.Visibility == "hidden" || b.Style.Inert {
 		return nil
 	}
-	// 命中范围扩展到 padding + border，与表单控件可点击区域一致。
-	pad := b.Style.Padding.Resolve(css.ResolveCtx{FontSize: b.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600})
-	bw := b.BorderWidth
-	r := layout.Rect{
-		X: b.Rect.X - pad.Left - bw,
-		Y: b.Rect.Y - pad.Top - bw,
-		W: b.Rect.W + pad.Left + pad.Right + 2*bw,
-		H: b.Rect.H + pad.Top + pad.Bottom + 2*bw,
+	// CSS transform：用绘制 CTM 的逆矩阵把命中坐标与裁剪区变换回未变换的布局坐标系，
+	// 使旋转/缩放/位移后的元素及其后代命中与视觉一致（支持嵌套 transform）。
+	bg := layout.Rect{
+		X: b.Rect.X - b.Padding.Left - b.BorderWidth,
+		Y: b.Rect.Y - b.Padding.Top - b.BorderWidth,
+		W: b.Rect.W + b.Padding.Left + b.Padding.Right + 2*b.BorderWidth,
+		H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + 2*b.BorderWidth,
 	}
-	if x < r.X || x > r.X+r.W || y < r.Y || y > r.Y+r.H {
+	if b.CollapseMode {
+		bg = b.CollapseRect
+	}
+	if m, ok := b.Style.TransformMatrix(bg.W, bg.H); ok {
+		ox, oy := b.Style.TransformOrigin(bg.W, bg.H)
+		if inv, ok := m.AroundOrigin(bg.X+ox, bg.Y+oy).Inverse(); ok {
+			x, y = inv.Apply(x, y)
+			if clip != nil {
+				clip = inverseTransformRect(clip, inv)
+			}
+		}
+	}
+	// 命中范围扩展到 padding + border，与表单控件可点击区域一致。
+	r := bg
+	// 根盒高度按普通流内容计算；纯绝对定位页面下可能为 0，需覆盖整个视口才能命中后代。
+	if isRoot && viewport != nil {
+		x2 := math.Max(r.X+r.W, viewport.X+viewport.W)
+		y2 := math.Max(r.Y+r.H, viewport.Y+viewport.H)
+		r.X = math.Min(r.X, viewport.X)
+		r.Y = math.Min(r.Y, viewport.Y)
+		r.W = x2 - r.X
+		r.H = y2 - r.Y
+	}
+	inside := !(x < r.X || x > r.X+r.W || y < r.Y || y > r.Y+r.H)
+	if clip != nil && (x < clip.X || x > clip.X+clip.W || y < clip.Y || y > clip.Y+clip.H) {
 		return nil
 	}
-	if clip != nil && (x < clip.X || x > clip.X+clip.W || y < clip.Y || y > clip.Y+clip.H) {
+	// 无 overflow 裁剪的盒允许绝对定位/transform 后代溢出盒外并被命中；
+	// 坐标落在盒外时仅跳过该盒自身，仍继续遍历后代。
+	if !inside && (b.Clip != nil || b.Style.Overflow == "hidden" ||
+		b.Style.Overflow == "auto" || b.Style.Overflow == "scroll") {
 		return nil
 	}
 	deltaX, deltaY := b.ScrollX, b.ScrollY
@@ -280,15 +334,17 @@ func hitTestBox(b *layout.Box, x, y float64, clip *layout.Rect, scrollX, scrollY
 		return children[i].PaintOrder > children[j].PaintOrder
 	})
 	for _, c := range children {
-		if n := hitTestBox(c, cx, cy, moved, nextScrollX, nextScrollY, viewport); n != nil {
+		if n := hitTestBox(c, cx, cy, moved, nextScrollX, nextScrollY, viewport, false); n != nil {
 			return n
 		}
 	}
-	if b.Node != nil && b.Node.Type == dom.ElementNode {
-		return b.Node
-	}
-	if b.Parent != nil && b.Parent.Node != nil && b.Parent.Node.Type == dom.ElementNode {
-		return b.Parent.Node
+	if inside {
+		if b.Node != nil && b.Node.Type == dom.ElementNode {
+			return b.Node
+		}
+		if b.Parent != nil && b.Parent.Node != nil && b.Parent.Node.Type == dom.ElementNode {
+			return b.Parent.Node
+		}
 	}
 	return nil
 }
@@ -776,6 +832,9 @@ func (d *Dispatcher) ScrollIntoView(n *dom.Node) bool {
 
 // HandleWheel 处理滚轮/触控板滚动：先派发可取消的 wheel 事件，再执行默认滚动。
 func (d *Dispatcher) HandleWheel(x, y, deltaX, deltaY float64, mode int, mods Modifiers) bool {
+	if d.HandleSelectPopupWheel(x, y, deltaY) {
+		return true
+	}
 	target := d.HitTest(x, y)
 	if target == nil && d.Doc != nil {
 		target = d.Doc.Root

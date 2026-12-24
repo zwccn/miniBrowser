@@ -7,10 +7,12 @@ import (
 
 // SelectPopup 是展开中的 <select> 下拉弹层几何与选项内容。
 type SelectPopup struct {
-	Rect     layout.Rect
-	Options  []string
-	Selected int
-	ItemH    float64
+	Rect         layout.Rect
+	Options      []string // 当前可见窗口内的选项文本
+	Selected     int      // 全局选项索引
+	ItemH        float64
+	ScrollOffset int // 可见窗口起始索引
+	Total        int // 全部选项数
 }
 
 // ToggleSelect 展开或收起 <select> 下拉菜单。
@@ -23,6 +25,7 @@ func (d *Dispatcher) ToggleSelect(n *dom.Node) {
 		return
 	}
 	d.OpenSelect = n
+	d.SelectScroll = 0
 	if d.Doc != nil {
 		d.Doc.MarkDirty()
 	}
@@ -32,6 +35,7 @@ func (d *Dispatcher) ToggleSelect(n *dom.Node) {
 func (d *Dispatcher) CloseSelect() {
 	if d.OpenSelect != nil {
 		d.OpenSelect = nil
+		d.SelectScroll = 0
 		if d.Doc != nil {
 			d.Doc.MarkDirty()
 		}
@@ -66,10 +70,33 @@ func (d *Dispatcher) SelectPopup() (SelectPopup, bool) {
 	}
 	itemH := 24.0
 	maxItems := 8
-	visible := len(texts)
+	total := len(texts)
+	visible := total
 	if visible > maxItems {
 		visible = maxItems
 	}
+	// 视口高度不足时收缩可见行数，保证弹层完整可见。
+	if d.Viewport != nil {
+		room := int(d.Viewport.H / itemH)
+		if room < 1 {
+			room = 1
+		}
+		if visible > room {
+			visible = room
+		}
+	}
+	offset := d.SelectScroll
+	maxOffset := total - visible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	d.SelectScroll = offset
 	w := b.Rect.W
 	if w < 120 {
 		w = 120
@@ -79,12 +106,47 @@ func (d *Dispatcher) SelectPopup() (SelectPopup, bool) {
 	if d.Viewport != nil && popY+float64(visible)*itemH > d.Viewport.Y+d.Viewport.H {
 		popY = y - float64(visible)*itemH
 	}
+	if popY < 0 {
+		popY = 0
+	}
 	return SelectPopup{
-		Rect:     layout.Rect{X: x, Y: popY, W: w, H: float64(visible) * itemH},
-		Options:  texts,
-		Selected: selected,
-		ItemH:    itemH,
+		Rect:         layout.Rect{X: x, Y: popY, W: w, H: float64(visible) * itemH},
+		Options:      texts[offset : offset+visible],
+		Selected:     selected,
+		ItemH:        itemH,
+		ScrollOffset: offset,
+		Total:        total,
 	}, true
+}
+
+// HandleSelectPopupWheel 在展开的下拉弹层内滚动选项列表，返回是否消费事件。
+func (d *Dispatcher) HandleSelectPopupWheel(x, y, delta float64) bool {
+	pop, ok := d.SelectPopup()
+	if !ok || pop.Total <= len(pop.Options) {
+		return false
+	}
+	r := pop.Rect
+	if x < r.X || x > r.X+r.W || y < r.Y || y > r.Y+r.H {
+		return false
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+	}
+	next := pop.ScrollOffset + step
+	if next < 0 {
+		next = 0
+	}
+	if max := pop.Total - len(pop.Options); next > max {
+		next = max
+	}
+	if next != d.SelectScroll {
+		d.SelectScroll = next
+		if d.Doc != nil {
+			d.Doc.MarkDirty()
+		}
+	}
+	return true
 }
 
 // HandleSelectPopupDown 优先处理下拉弹层上的按下事件。
@@ -99,8 +161,8 @@ func (d *Dispatcher) HandleSelectPopupDown(x, y float64) bool {
 		d.CloseSelect()
 		return false
 	}
-	idx := int((y - r.Y) / pop.ItemH)
-	if idx < 0 || idx >= len(pop.Options) {
+	idx := pop.ScrollOffset + int((y - r.Y)/pop.ItemH)
+	if idx < 0 || idx >= pop.Total {
 		d.CloseSelect()
 		return true
 	}
