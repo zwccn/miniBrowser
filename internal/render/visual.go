@@ -130,7 +130,7 @@ func drawBoxShadow(cc *gg.Context, cmd paint.Command) {
 func drawTextShadow(cc *gg.Context, fonts *FontBook, cmd paint.Command) {
 	for _, sh := range cmd.Shadows {
 		col := withShadowOpacity(sh.Color, cmd.Opacity)
-		drawTextRun(cc, fonts, cmd, col, cmd.Rect.X+sh.OffsetX, cmd.Rect.Y+cmd.FontSize*0.85+sh.OffsetY)
+		drawTextRun(cc, fonts, cmd, col, cmd.Rect.X+sh.OffsetX, textBaselineY(cmd, fonts)+sh.OffsetY)
 	}
 }
 
@@ -562,10 +562,10 @@ func renderConicGradient(g *css.ConicGradient, w, h float64) image.Image {
 			t -= math.Floor(t)
 			c := sampleGradientStops(g.Stops, t)
 			off := y*stride + x*4
-			pix[off] = uint8(clamp01(c.R) * 255 + 0.5)
-			pix[off+1] = uint8(clamp01(c.G) * 255 + 0.5)
-			pix[off+2] = uint8(clamp01(c.B) * 255 + 0.5)
-			pix[off+3] = uint8(clamp01(c.A) * 255 + 0.5)
+			pix[off] = uint8(clamp01(c.R)*255 + 0.5)
+			pix[off+1] = uint8(clamp01(c.G)*255 + 0.5)
+			pix[off+2] = uint8(clamp01(c.B)*255 + 0.5)
+			pix[off+3] = uint8(clamp01(c.A)*255 + 0.5)
 		}
 	}
 	gradientCachePut(key, img)

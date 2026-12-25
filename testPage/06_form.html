@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>06 Form</title>
+<style>
+  body { margin: 16px; font-family: Arial, sans-serif; font-size: 14px; }
+  fieldset { border: 1px solid #aaa; padding: 10px 12px; margin: 10px 0; }
+  legend { font-weight: bold; padding: 0 4px; }
+  label { display: inline-block; width: 90px; }
+  .row { margin: 6px 0; }
+  input[type=text], input[type=email], input[type=password], select, textarea { font-size: 14px; }
+  button { font-size: 14px; padding: 3px 12px; }
+</style>
+</head>
+<body>
+<form>
+  <fieldset>
+    <legend>Account</legend>
+    <div class="row"><label for="user">Name</label><input id="user" type="text" value="Alice"></div>
+    <div class="row"><label for="mail">Email</label><input id="mail" type="email" placeholder="name@example.com"></div>
+    <div class="row"><label for="pw">Password</label><input id="pw" type="password" value="secret"></div>
+    <div class="row"><label for="bio">Bio</label><textarea id="bio" rows="2">Hello world</textarea></div>
+    <div class="row"><label for="city">City</label>
+      <select id="city">
+        <option>Beijing</option>
+        <option selected>Shanghai</option>
+        <option>Shenzhen</option>
+      </select>
+    </div>
+  </fieldset>
+  <fieldset>
+    <legend>Options</legend>
+    <div class="row"><input type="checkbox" id="c1" checked><label for="c1" style="width:auto;">Subscribe</label>
+      <input type="radio" name="plan" id="r1" checked><label for="r1" style="width:auto;">Basic</label>
+      <input type="radio" name="plan" id="r2"><label for="r2" style="width:auto;">Pro</label></div>
+    <div class="row"><input type="checkbox" id="c2" disabled><label for="c2" style="width:auto;">Disabled</label></div>
+  </fieldset>
+  <div class="row"><button type="submit">Submit</button> <button type="reset">Reset</button>
+    <input type="button" value="Cancel"></div>
+</form>
+</body>
+</html>

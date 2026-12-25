@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>05 Table</title>
+<style>
+  body { margin: 16px; font-family: Arial, sans-serif; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+  caption { text-align: left; font-weight: bold; padding-bottom: 6px; }
+  th, td { border: 1px solid #999; padding: 6px 10px; text-align: left; }
+  thead th { background: #e8eef7; font-weight: bold; }
+  tbody tr:nth-child(even) { background: #f7f7f7; }
+  tfoot td { background: #f0f0f0; font-weight: bold; }
+  .num { text-align: right; }
+  .center { text-align: center; }
+</style>
+</head>
+<body>
+<table>
+  <caption>Monthly sales</caption>
+  <thead>
+    <tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="center">Status</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Keyboard</td><td class="num">12</td><td class="num">$49.00</td><td class="center">OK</td></tr>
+    <tr><td>Mouse</td><td class="num">30</td><td class="num">$19.50</td><td class="center">OK</td></tr>
+    <tr><td>Monitor</td><td class="num">4</td><td class="num">$229.00</td><td class="center">Low</td></tr>
+  </tbody>
+  <tfoot>
+    <tr><td colspan="2">Total</td><td class="num">$980.50</td><td class="center">3</td></tr>
+  </tfoot>
+</table>
+
+<table style="width: 420px;">
+  <tr><th>Header A</th><th>Header B</th></tr>
+  <tr><td rowspan="2">Merged rows</td><td>Cell B1</td></tr>
+  <tr><td>Cell B2</td></tr>
+  <tr><td colspan="2">Merged columns</td></tr>
+</table>
+</body>
+</html>

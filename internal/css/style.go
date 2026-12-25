@@ -472,6 +472,7 @@ type ComputedStyle struct {
 	Color           Color
 	BackgroundColor Color
 	FontSize        float64
+	FontSizeMedium  bool // 字号仍为默认 medium（未被作者/UA 显式设定），供 monospace 默认固定字号判定
 	FontWeight      int // 400 常规，700 粗体
 	FontStyle       string // "normal" | "italic"
 	FontFamily      string // "sans-serif" | "monospace"
@@ -639,6 +640,7 @@ func DefaultStyle() ComputedStyle {
 		Color:          Color{0, 0, 0, 1},
 		BorderColor:    Color{0, 0, 0, 1},
 		FontSize:       16,
+		FontSizeMedium: true,
 		FontWeight:     400,
 		FontStyle:      "normal",
 		FontFamily:     "sans-serif",
@@ -915,6 +917,7 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 		case "font-size":
 			if f, ok := parseFontSize(v, ctx); ok {
 				s.FontSize = f
+				s.FontSizeMedium = false
 				ctx.FontSize = f
 			}
 		case "font-weight":

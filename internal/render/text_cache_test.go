@@ -25,18 +25,18 @@ func TestTextSpritePixelEquivalent(t *testing.T) {
 	cases := []paint.Command{
 		{Kind: paint.CmdText, Text: "Hello miniBrowser", FontSize: 16,
 			Color: css.Color{R: 0.1, G: 0.2, B: 0.3, A: 1},
-			Rect: paint.Rect{X: 12.25, Y: 20.5, W: 140, H: 18}, Clip: clip},
+			Rect:  paint.Rect{X: 12.25, Y: 20.5, W: 140, H: 18}, Clip: clip},
 		{Kind: paint.CmdText, Text: "中文混排 Test 123", FontSize: 14,
 			Color: css.Color{R: 0.9, G: 0.4, B: 0.2, A: 0.57},
-			Rect: paint.Rect{X: 20.7, Y: 60.3, W: 130, H: 16}, Clip: clip},
+			Rect:  paint.Rect{X: 20.7, Y: 60.3, W: 130, H: 16}, Clip: clip},
 		{Kind: paint.CmdText, Text: "SPACED", FontSize: 18, LetterSpacing: 3.5,
 			Color: css.Color{R: 0.2, G: 0.8, B: 0.6, A: 0.9},
-			Rect: paint.Rect{X: 33.4, Y: 100.9, W: 130, H: 20}, Clip: clip},
+			Rect:  paint.Rect{X: 33.4, Y: 100.9, W: 130, H: 20}, Clip: clip},
 		{Kind: paint.CmdText, Text: "Stroke", FontSize: 22,
 			HasTextStroke: true, TextStrokeWidth: 1.5,
 			TextStrokeColor: css.Color{R: 0.1, G: 0.1, B: 0.9, A: 1},
-			Color: css.Color{R: 1, G: 1, B: 1, A: 1},
-			Rect: paint.Rect{X: 40.15, Y: 140.6, W: 100, H: 26}, Clip: clip},
+			Color:           css.Color{R: 1, G: 1, B: 1, A: 1},
+			Rect:            paint.Rect{X: 40.15, Y: 140.6, W: 100, H: 26}, Clip: clip},
 	}
 
 	drawRef := func() *image.RGBA {
@@ -47,7 +47,7 @@ func TestTextSpritePixelEquivalent(t *testing.T) {
 		for _, cmd := range cases {
 			c.Push()
 			c.ClipRect(clip.X, clip.Y, clip.W, clip.H)
-			drawTextRun(c, fonts, cmd, cmd.Color, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
+			drawTextRun(c, fonts, cmd, cmd.Color, cmd.Rect.X, textBaselineY(cmd, fonts))
 			c.Pop()
 		}
 		return c.Image().(*image.RGBA)
@@ -77,7 +77,7 @@ func TestTextSpriteColorAnimationHit(t *testing.T) {
 	const w, h = 200, 60
 	cmd := paint.Command{Kind: paint.CmdText, Text: "BREATHING", FontSize: 20,
 		Rect: paint.Rect{X: 12.4, Y: 15.3, W: 150, H: 24}}
-	bx, by := cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85
+	bx, by := cmd.Rect.X, textBaselineY(cmd, fonts)
 	key, _, _ := textSpriteKeyOf(cmd, bx, by)
 	for _, alpha := range []float64{1, 0.72, 0.47, 0.22} {
 		c := cmd
@@ -110,10 +110,10 @@ func TestTextSpriteTranslationEquivalent(t *testing.T) {
 	clip := &paint.Rect{X: 5, Y: 5, W: 230, H: 80}
 	for _, ty := range []float64{0, 1.509, 4.709, 10.309} {
 		cmd := paint.Command{Kind: paint.CmdText, Text: "Translate 中文", FontSize: 15,
-			Color: css.Color{R: 0.2, G: 0.4, B: 0.8, A: 0.73},
-			Rect: paint.Rect{X: 12.35, Y: 20.7, W: 160, H: 18},
+			Color:        css.Color{R: 0.2, G: 0.4, B: 0.8, A: 0.73},
+			Rect:         paint.Rect{X: 12.35, Y: 20.7, W: 160, H: 18},
 			HasTransform: true, Transform: [6]float64{1, 0, 0, 1, 0, ty}, Clip: clip}
-		bx, by := cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85
+		bx, by := cmd.Rect.X, textBaselineY(cmd, fonts)
 
 		ref := gg.NewContext(w, h)
 		ref.SetRGB(1, 1, 1)
@@ -143,7 +143,7 @@ func TestTextSpriteBlitBitExact(t *testing.T) {
 	defer fonts.Close()
 	cmd := paint.Command{Kind: paint.CmdText, Text: "Parallel text blit", FontSize: 20,
 		Color: css.Color{R: 0.3, G: 0.5, B: 0.7, A: 0.8}, Rect: paint.Rect{X: 10.3, Y: 12.7}}
-	key, ix, iy := textSpriteKeyOf(cmd, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
+	key, ix, iy := textSpriteKeyOf(cmd, cmd.Rect.X, textBaselineY(cmd, fonts))
 	sprite := renderTextSprite(fonts, cmd, key)
 	if sprite == nil {
 		t.Fatal("sprite 渲染失败")

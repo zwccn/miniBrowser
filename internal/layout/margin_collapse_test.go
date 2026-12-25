@@ -149,3 +149,83 @@ func TestParentChildCollapseBlockedByBFC(t *testing.T) {
 		t.Errorf("BFC 阻断折叠后 h1 顶边异常: got %.2f, want ≈38 (16+1+21)", y)
 	}
 }
+
+// TestRootMarginDoesNotCollapseWithChildren 覆盖根元素不参与父子折叠：
+// html 的上 margin 不与 body 折叠，body 与首子按自身 em 系数折叠。
+// body{font-size:14px;margin:16px} + 首 p{font-size:24px;margin:1em}
+// 应得 max(16,24)=24（而非根折叠后的 16 或按 14px 误算的 14）。
+func TestRootMarginDoesNotCollapseWithChildren(t *testing.T) {
+	src := `<html><head><style>
+		body { margin: 16px; font-size: 14px; }
+		p { font-size: 24px; margin: 1em 0; height: 30px; }
+	</style></head><body>
+		<p>Big</p>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := (&Engine{Measurer: mcMeasurer{}}).Layout(doc, styles, 800, 600)
+
+	var p *Box
+	var walk func(*Box)
+	walk = func(b *Box) {
+		if b == nil {
+			return
+		}
+		if b.Node != nil && b.Node.Tag == "p" {
+			p = b
+		}
+		for _, c := range b.Children {
+			walk(c)
+		}
+	}
+	walk(box)
+	if p == nil {
+		t.Fatal("未找到 p")
+	}
+	// max(body.mt=16, p.mt=1em*24=24) = 24。
+	if y := p.Rect.Y; y < 23.0 || y > 25.0 {
+		t.Errorf("根不折叠 + 子 em 外边距后 p 顶边异常: got %.2f, want ≈24", y)
+	}
+}
+
+// TestSiblingCollapseInsidePaddedContainer 覆盖相邻兄弟 margin 折叠与父级 padding 无关：
+// fieldset 有 padding 时，其内部两个 .row(margin:6px 0) 之间仍折叠为 max(6,6)=6。
+func TestSiblingCollapseInsidePaddedContainer(t *testing.T) {
+	src := `<html><head><style>
+		fieldset { padding: 10px; margin: 10px; }
+		.row { margin: 6px 0; height: 20px; }
+	</style></head><body>
+		<fieldset><div class="row">A</div><div class="row">B</div></fieldset>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := (&Engine{Measurer: mcMeasurer{}}).Layout(doc, styles, 800, 600)
+
+	var rows []*Box
+	var walk func(*Box)
+	walk = func(b *Box) {
+		if b == nil {
+			return
+		}
+		if b.Node != nil && b.Node.AttrValue("class") == "row" {
+			rows = append(rows, b)
+		}
+		for _, c := range b.Children {
+			walk(c)
+		}
+	}
+	walk(box)
+	if len(rows) != 2 {
+		t.Fatalf("期望 2 个 .row，得 %d", len(rows))
+	}
+	gap := rows[1].Rect.Y - (rows[0].Rect.Y + rows[0].Rect.H)
+	if gap < 5.0 || gap > 7.0 {
+		t.Errorf("有 padding 容器内兄弟折叠间距异常: got %.2f, want ≈6", gap)
+	}
+}

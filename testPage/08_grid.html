@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>08 Grid</title>
+<style>
+  body { margin: 16px; font-family: Arial, sans-serif; font-size: 13px; }
+  .grid { display: grid; gap: 8px; margin: 10px 0; }
+  .cell { background: #e2f0d9; border: 1px solid #548235; padding: 8px; }
+  .three { grid-template-columns: repeat(3, 1fr); }
+  .fixed { grid-template-columns: 120px 1fr 80px; grid-template-rows: 30px 30px; }
+  .span { grid-template-columns: repeat(4, 1fr); }
+  .span .wide { grid-column: span 2; }
+  .span .tall { grid-row: span 2; }
+  .aligned { grid-template-columns: 100px 100px; height: 70px; align-items: center; justify-items: center; }
+</style>
+</head>
+<body>
+<div class="grid three">
+  <div class="cell">Column 1</div><div class="cell">Column 2</div><div class="cell">Column 3</div>
+</div>
+<div class="grid fixed">
+  <div class="cell">120px</div><div class="cell">1fr</div><div class="cell">80px</div>
+  <div class="cell">A</div><div class="cell">B</div><div class="cell">C</div>
+</div>
+<div class="grid span">
+  <div class="cell wide">Span 2 columns</div><div class="cell">C</div><div class="cell">D</div>
+  <div class="cell tall">Span 2 rows</div><div class="cell">F</div><div class="cell">G</div>
+  <div class="cell">H</div><div class="cell wide">Span 2 columns</div>
+</div>
+<div class="grid aligned">
+  <div class="cell">Center</div><div class="cell">Center</div>
+</div>
+</body>
+</html>

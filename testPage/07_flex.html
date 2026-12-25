@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>07 Flex</title>
+<style>
+  body { margin: 16px; font-family: Arial, sans-serif; font-size: 13px; }
+  .box { background: #eef2f7; border: 1px solid #8aa; margin: 8px 0; padding: 6px; }
+  .item { background: #cfe3ff; border: 1px solid #4a7fc1; padding: 6px 10px; }
+  .row { display: flex; gap: 8px; }
+  .between { justify-content: space-between; }
+  .center { justify-content: center; align-items: center; }
+  .end { justify-content: flex-end; }
+  .wrap { flex-wrap: wrap; width: 260px; }
+  .col { display: flex; flex-direction: column; height: 90px; justify-content: space-around; }
+  .grow .item:nth-child(1) { flex: 1; }
+  .grow .item:nth-child(2) { flex: 2; }
+  .grow .item:nth-child(3) { flex: 1; }
+  .first { order: -1; }
+  .self-end { align-self: flex-end; }
+</style>
+</head>
+<body>
+<div class="box row between"><div class="item">Left</div><div class="item">Middle</div><div class="item">Right</div></div>
+<div class="box row center" style="height:56px;"><div class="item">Centered</div><div class="item">Item</div></div>
+<div class="box row end"><div class="item">One</div><div class="item">Two</div></div>
+<div class="box row wrap"><div class="item">A</div><div class="item">B</div><div class="item">C</div><div class="item">D</div><div class="item">E</div></div>
+<div class="box row grow"><div class="item">1</div><div class="item">2</div><div class="item">3</div></div>
+<div class="box col"><div class="item">Top</div><div class="item">Middle</div><div class="item">Bottom</div></div>
+<div class="box row" style="height:60px;align-items:flex-start;"><div class="item first">Ordered first</div><div class="item self-end">Self end</div><div class="item">Normal</div></div>
+</body>
+</html>

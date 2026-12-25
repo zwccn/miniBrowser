@@ -3,6 +3,7 @@ package css
 import (
 	"log"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/andybalholm/cascadia"
@@ -115,7 +116,7 @@ input[type=button], input[type=submit], input[type=reset], button {
 	padding: 2px 10px; border: 1px solid #767676; border-radius: 3px; background: #efefef;
 }
 textarea {
-	display: inline-block; box-sizing: border-box; width: 200px; height: 72px;
+	display: inline-block; box-sizing: border-box; width: 200px;
 	padding: 3px 4px; border: 1px solid #7f9db9; border-radius: 2px; background: #ffffff;
 }
 select {
@@ -368,6 +369,7 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	style := DefaultStyle()
 	style.Color = inherited.Color
 	style.FontSize = inherited.FontSize
+	style.FontSizeMedium = inherited.FontSizeMedium
 	style.FontWeight = inherited.FontWeight
 	style.FontStyle = inherited.FontStyle
 	style.FontFamily = inherited.FontFamily
@@ -537,6 +539,14 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 		fam = strings.ToLower(strings.Trim(strings.TrimSpace(fam), `"'`))
 		if lh := lineHeightProvider(fam, style.FontSize, style.FontWeight, style.FontStyle == "italic"); lh > 0 {
 			style.LineHeight = lh / style.FontSize
+		}
+	}
+	// textarea 的 rows 属性决定默认高度（Chrome UA：rows × 行高 + 上下内边距与边框）；
+	// 在作者样式与 normal 行高解析之后计算，作者显式 height 优先。
+	if n.Type == dom.ElementNode && n.Tag == "textarea" && style.Height.IsAuto() {
+		if rows, err := strconv.Atoi(n.AttrValue("rows")); err == nil && rows >= 1 && rows <= 100 {
+			lineH := style.FontSize * 1.15
+			style.Height = Px(float64(rows)*lineH + 6)
 		}
 	}
 	style.CustomProps = cloneVars(vars)
@@ -721,6 +731,12 @@ func applyUA(s *ComputedStyle, tag string) {
 		s.VerticalAlign = "super"
 	case "code", "kbd", "samp", "pre":
 		s.FontFamily = "monospace"
+		// Chrome 对默认 medium 字号的等宽族应用 13px 默认固定字号（font-size: medium 时）；
+		// 若祖先已显式设定字号则继承该值，不套用 13px。
+		if s.FontSizeMedium {
+			s.FontSize = 13
+			s.FontSizeMedium = false
+		}
 	}
 
 	// 3. 盒模型与列表
@@ -747,7 +763,7 @@ func applyUA(s *ComputedStyle, tag string) {
 		s.Margin = Edges{Px(16), Px(40), Px(16), Px(40)}
 	case "pre":
 		s.WhiteSpace = "pre"
-		s.Margin = Edges{Px(16), Px(0), Px(16), Px(0)}
+		s.Margin = Edges{Em(1), Px(0), Em(1), Px(0)}
 	case "fieldset":
 		s.Margin = Edges{Px(0), Px(2), Px(0), Px(2)}
 		s.Padding = Edges{Px(4), Px(12), Px(8), Px(12)}
@@ -766,27 +782,33 @@ func applyUA(s *ComputedStyle, tag string) {
 	// 4. 标题、段落、body 的字号与外边距
 	switch tag {
 	case "h1":
+		s.FontSizeMedium = false
 		s.FontSize = 32
 		s.FontWeight = 700
 		s.Margin = Edges{Em(0.67), Px(0), Em(0.67), Px(0)}
 	case "h2":
+		s.FontSizeMedium = false
 		s.FontSize = 24
 		s.FontWeight = 700
 		s.Margin = Edges{Em(0.83), Px(0), Em(0.83), Px(0)}
 	case "h3":
-		s.FontSize = 18
+		s.FontSizeMedium = false
+		s.FontSize = 18.72 // Chrome UA 1.17em
 		s.FontWeight = 700
 		s.Margin = Edges{Em(1), Px(0), Em(1), Px(0)}
 	case "h4":
+		s.FontSizeMedium = false
 		s.FontSize = 16
 		s.FontWeight = 700
 		s.Margin = Edges{Em(1.33), Px(0), Em(1.33), Px(0)}
 	case "h5":
-		s.FontSize = 13
+		s.FontSizeMedium = false
+		s.FontSize = 13.28 // Chrome UA 0.83em
 		s.FontWeight = 700
 		s.Margin = Edges{Em(1.67), Px(0), Em(1.67), Px(0)}
 	case "h6":
-		s.FontSize = 11
+		s.FontSizeMedium = false
+		s.FontSize = 12 // Chrome UA 0.75em
 		s.FontWeight = 700
 		s.Margin = Edges{Em(2.33), Px(0), Em(2.33), Px(0)}
 	case "p":

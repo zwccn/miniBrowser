@@ -19,11 +19,11 @@ import (
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
 	"golang.org/x/image/font/gofont/goitalic"
+	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/gofont/gomonobold"
 	"golang.org/x/image/font/gofont/gomonobolditalic"
 	"golang.org/x/image/font/gofont/gomonoitalic"
 	"golang.org/x/image/font/gofont/goregular"
-	"golang.org/x/image/font/gofont/gomono"
 )
 
 // FontBook 持有内嵌字库与可选的系统 CJK 字体，按 (字号, 字重, 字形) 缓存 Face。
@@ -50,11 +50,11 @@ type faceKey struct {
 }
 
 type measureKey struct {
-	s                  string
-	size               float64
-	weight             int
-	italic, mono       bool
-	family             string
+	s            string
+	size         float64
+	weight       int
+	italic, mono bool
+	family       string
 }
 
 const measureCacheCap = 8192
@@ -325,10 +325,10 @@ func (fb *FontBook) MeasureTextFamily(s string, fontSize float64, fontWeight int
 
 // Surface 管理 ggcanvas，负责把绘制指令真正光栅化并提交 GPU。
 type Surface struct {
-	Fonts       *FontBook
-	canvas      *ggcanvas.Canvas
-	cmds        []paint.Command
-	mu          sync.Mutex
+	Fonts           *FontBook
+	canvas          *ggcanvas.Canvas
+	cmds            []paint.Command
+	mu              sync.Mutex
 	ProfileCmds     bool // 诊断开关：统计每条绘制命令耗时
 	DisableBackdrop bool // 诊断开关：关闭静态背景段合成缓存（A/B 对比）
 }
@@ -347,8 +347,8 @@ func (s *Surface) SetCommands(cmds []paint.Command) {
 
 // DrawTimings 记录单帧绘制的分段耗时（用于定位瓶颈，仅诊断开关开启时统计）。
 type DrawTimings struct {
-	Raster  time.Duration // drawCommands 光栅化（CPU 逐命令绘制）
-	Present time.Duration // ggcanvas.Render：FlushGPU + 纹理上传 + 呈现
+	Raster  time.Duration            // drawCommands 光栅化（CPU 逐命令绘制）
+	Present time.Duration            // ggcanvas.Render：FlushGPU + 纹理上传 + 呈现
 	ByKind  map[string]time.Duration // 按命令种类累计的光栅化耗时
 	KindCnt map[string]int           // 按命令种类累计的条数
 	CmdList []string                 // 首帧命令清单（诊断用）
@@ -582,8 +582,8 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 				}
 			}
 		case paint.CmdText:
-			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移
-			bx, by := cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85
+			// gg 的 DrawString y 是基线，按字体 hhea 指标对齐 Chrome 行内盒基线
+			bx, by := cmd.Rect.X, textBaselineY(cmd, fonts)
 			var tmask *textMask
 			if cmd.MaskLinear != nil {
 				if tx, ty, ok := pureTranslation(cmd); ok {

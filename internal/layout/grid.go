@@ -16,6 +16,7 @@ type gridPlacedItem struct {
 	pad                           css.Rect
 	bw                            float64
 	measuredW, measuredH          float64 // 含 margin/padding/border 的外尺寸
+	intrinsicW                    float64 // 内容固有宽度（非 stretch 对齐时按内容收缩）
 }
 
 // layoutGrid 实现 CSS Grid Layout Module Level 1（无 subgrid）的常用子集：
@@ -412,6 +413,8 @@ func (s *layoutSession) measureGridItems(items []*gridPlacedItem, colWidths []fl
 		s.layoutBoxContent(it.box, 0, 0, contentW, viewportH, itemCtx, 0)
 		it.measuredW = contentW + it.pad.Left + it.pad.Right + it.bw*2 + it.mar.Left + it.mar.Right
 		it.measuredH = it.box.Rect.H + it.pad.Top + it.pad.Bottom + it.bw*2 + it.mar.Top + it.mar.Bottom
+		intrinsic, _ := s.inlineSize(it.box)
+		it.intrinsicW = intrinsic + it.pad.Left + it.pad.Right + it.bw*2 + it.mar.Left + it.mar.Right
 	}
 }
 
@@ -493,7 +496,7 @@ func (s *layoutSession) positionGridItems(items []*gridPlacedItem, colWidths, ro
 			if !it.box.Style.Width.IsAuto() {
 				itemW = it.box.Style.Width.Resolve(ctx)
 			} else {
-				itemW = it.measuredW - it.mar.Left - it.mar.Right - it.pad.Left - it.pad.Right - it.bw*2
+				itemW = it.intrinsicW - it.mar.Left - it.mar.Right - it.pad.Left - it.pad.Right - it.bw*2
 			}
 			if itemW < 0 {
 				itemW = 0
@@ -522,7 +525,7 @@ func (s *layoutSession) positionGridItems(items []*gridPlacedItem, colWidths, ro
 			} else {
 				innerY += math.Max(0, space)
 			}
-		} else if align == "stretch" && it.rowSpan == 1 {
+		} else if align == "stretch" {
 			forcedH = cellH - it.mar.Top - it.mar.Bottom - it.pad.Top - it.pad.Bottom - it.bw*2
 			if forcedH < 0 {
 				forcedH = 0

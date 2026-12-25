@@ -54,8 +54,11 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 				mainSize = 0
 			}
 	} else {
-		// 显式高度减去上下 padding/border 得到主轴内容高度（百分比按纵轴基准解析）。
-		mainSize = b.Style.Height.ResolveY(c) - b.Padding.Top - b.Padding.Bottom - b.BorderWidth*2
+		// 显式高度得到主轴内容高度（百分比按纵轴基准解析）；border-box 需扣除内边距与边框。
+		mainSize = b.Style.Height.ResolveY(c)
+		if b.Style.BoxSizing == "border-box" {
+			mainSize -= b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2
+		}
 		if mainSize < 0 {
 			mainSize = 0
 		}
@@ -216,6 +219,8 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 		b.Rect.H = forcedH
 	} else if isRow {
 		b.Rect.H = crossSize
+	} else if mainDefinite {
+		b.Rect.H = mainSize
 	} else {
 		// column + auto 高度：取内容实际跨度
 		maxBottom := contentY

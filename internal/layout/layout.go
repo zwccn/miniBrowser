@@ -125,6 +125,7 @@ type layoutSession struct {
 	sticky               []*Box // sticky 盒，在常规流结束后按视口/约束矩形调整
 	paintOrder           int
 	skipTop              map[*Box]bool // 父子 margin-top 折叠链上需跳过自身 margin-top 的首子
+	root                 *Box          // 根元素盒：根 margin 不与子代折叠（CSS 2.1 §8.3.1）
 }
 
 // Layout 从 DOM 树与 ComputedStyle 生成渲染树（Box 树）。
@@ -137,6 +138,7 @@ func (e *Engine) Layout(doc *dom.Document, styles map[*dom.Node]css.ComputedStyl
 	if root == nil {
 		return nil
 	}
+	s.root = root
 	ctx := css.ResolveCtx{FontSize: 16, RootFontSize: 16, ViewportW: viewportW, ViewportH: viewportH, ContainingW: viewportW}
 	s.layoutBox(root, 0, 0, viewportW, viewportH, ctx)
 	s.layoutPositioned(root, ctx)
@@ -365,7 +367,7 @@ func (s *layoutSession) layoutBox(b *Box, originX, originY, availW, viewportH fl
 	// CSS 2.1 §8.3.1：无边框/内边距/未建立 BFC 的块盒，其 margin-top
 	// 与首个 in-flow 块级子的 margin-top 折叠为 max，并沿首子链级联。
 	// 抬高只在链的最顶端（未被跳过的盒）发生一次，链上首子跳过自身 margin-top。
-	if !s.skipTop[b] {
+	if b != s.root && !s.skipTop[b] {
 		if chainTop, first := s.collapseTopChain(b, childCtx); first != nil && chainTop > mar.Top {
 			mar.Top = chainTop
 			b.Margin = mar
@@ -442,8 +444,12 @@ func (s *layoutSession) collapseTopChain(b *Box, ctx css.ResolveCtx) (float64, *
 		s.skipTop = make(map[*Box]bool)
 	}
 	s.skipTop[c] = true
-	best := c.Style.Margin.Top.Resolve(ctx)
-	if deeper, _ := s.collapseTopChain(c, ctx); deeper > best {
+	childCtx := ctx
+	if c.Style.FontSize > 0 {
+		childCtx.FontSize = c.Style.FontSize
+	}
+	best := c.Style.Margin.Top.Resolve(childCtx)
+	if deeper, _ := s.collapseTopChain(c, childCtx); deeper > best {
 		best = deeper
 	}
 	return best, c
@@ -586,14 +592,20 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 				insetL, insetR = 0, 0
 				avail = contentW
 			}
-			topMargin := c.Style.Margin.Top.Resolve(fc.ctx)
-			if insetL == 0 && insetR == 0 && fc.prevBottomMargin > 0 && topMargin > 0 && fc.canCollapse {
+			topCtx := fc.ctx
+			if c.Style.FontSize > 0 {
+				topCtx.FontSize = c.Style.FontSize
+			}
+			topMargin := c.Style.Margin.Top.Resolve(topCtx)
+			// 相邻块级兄弟的垂直 margin 折叠与父容器是否有 padding/border 无关，
+			// 仅受浮动占位与自身 BFC 影响（CSS 2.1 §8.3.1）。
+			if insetL == 0 && insetR == 0 && fc.prevBottomMargin > 0 && topMargin > 0 {
 				fc.y -= math.Min(fc.prevBottomMargin, topMargin)
 			}
 			s.layoutBox(c, fc.x+insetL, fc.y, avail, viewportH, fc.ctx)
 			fc.y += c.totalHeight()
 			fc.inlineX, fc.inlineY = fc.x, fc.y
-			if insetL == 0 && insetR == 0 && fc.canCollapse {
+			if insetL == 0 && insetR == 0 {
 				fc.prevBottomMargin = c.Margin.Bottom
 			} else {
 				fc.prevBottomMargin = 0
@@ -632,6 +644,12 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 	}
 	if !b.Style.Height.IsAuto() {
 		h := b.Style.Height.Resolve(fc.ctx)
+		if b.Style.BoxSizing == "border-box" {
+			h -= b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2
+			if h < 0 {
+				h = 0
+			}
+		}
 		// overflow != visible 建立格式化上下文，显式高度严格生效并裁剪溢出内容
 		if b.Style.Overflow != "visible" || h > contentH {
 			contentH = h

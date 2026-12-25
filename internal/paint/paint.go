@@ -60,6 +60,8 @@ type Command struct {
 	ThumbLen float64 // 滑块长度
 	ThumbPos float64 // 滑块相对轨道起点的偏移
 
+	HheaBaseline bool // 文本盒由布局层度量，启用 Chrome hhea 基线对齐
+
 	// P7-A 视觉属性
 	Shadows          []css.Shadow
 	LetterSpacing    float64
@@ -70,10 +72,10 @@ type Command struct {
 	OutlineOffset    float64
 	OutlineColor     css.Color
 	OutlineStyle     string
-	BorderStyle      string     // "dashed" | "dotted" | "solid" | ...
+	BorderStyle      string       // "dashed" | "dotted" | "solid" | ...
 	BorderColors     [4]css.Color // 上右下左独立边框颜色
-	BorderMultiColor bool       // true 时按 BorderColors 逐边绘制
-	BackgroundKind   string // "none" | "url" | "linear-gradient" | "conic-gradient"
+	BorderMultiColor bool         // true 时按 BorderColors 逐边绘制
+	BackgroundKind   string       // "none" | "url" | "linear-gradient" | "conic-gradient"
 	BackgroundGrad   *css.LinearGradient
 	BgConic          *css.ConicGradient
 	BgRadial         *css.RadialGradient
@@ -190,8 +192,8 @@ func withOpacity(c css.Color, opacity float64) css.Color {
 // visitCtx 保存递归遍历中的累积裁剪与滚动状态。
 type visitCtx struct {
 	opacity          float64
-	clip             *Rect  // 祖先 overflow 裁剪区（视口坐标）
-	viewport         *Rect  // 视口裁剪区，fixed 元素使用
+	clip             *Rect   // 祖先 overflow 裁剪区（视口坐标）
+	viewport         *Rect   // 视口裁剪区，fixed 元素使用
 	scrollX, scrollY float64 // 祖先累积滚动偏移（不含当前盒）
 	transform        css.Matrix2D
 	hasTransform     bool
@@ -392,14 +394,14 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 					W: b.Rect.W + b.Padding.Left + b.Padding.Right + b.BorderWidth,
 					H: b.Rect.H + b.Padding.Top + b.Padding.Bottom + b.BorderWidth,
 				},
-				Color:      withOpacity(b.Style.BorderColor, opacity),
-				LineWidth:  b.BorderWidth,
-				Radius:     b.BorderRadius,
+				Color:       withOpacity(b.Style.BorderColor, opacity),
+				LineWidth:   b.BorderWidth,
+				Radius:      b.BorderRadius,
 				BorderStyle: b.Style.BorderStyle,
-				Opacity:    opacity,
-				ZIndex:     z,
-				PaintOrder: order,
-				SubOrder:   bgSub,
+				Opacity:     opacity,
+				ZIndex:      z,
+				PaintOrder:  order,
+				SubOrder:    bgSub,
 			}
 			if b.Style.BorderSideColorSet {
 				bc.BorderMultiColor = true
@@ -421,14 +423,14 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 				W: bgRect.W + off*2,
 				H: bgRect.H + off*2,
 			},
-			Color:      withOpacity(b.Style.OutlineColor, opacity),
-			LineWidth:  b.Style.OutlineWidth,
-			Radius:     b.BorderRadius + off,
+			Color:        withOpacity(b.Style.OutlineColor, opacity),
+			LineWidth:    b.Style.OutlineWidth,
+			Radius:       b.BorderRadius + off,
 			OutlineStyle: b.Style.OutlineStyle,
-			Opacity:    opacity,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   bgSub,
+			Opacity:      opacity,
+			ZIndex:       z,
+			PaintOrder:   order,
+			SubOrder:     bgSub,
 		})
 	}
 	// 内联 SVG：按 viewBox 与盒尺寸生成 Canvas 2D 绘图命令
@@ -475,27 +477,27 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			_, focused = b.Node.Attr[css.FocusAttr]
 		}
 		*cmds = append(*cmds, Command{
-			Kind:       CmdControl,
-			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
-			Text:       b.ControlText,
-			Color:      withOpacity(b.Style.Color, opacity),
-			FontSize:   b.Style.FontSize,
-			Bold:       b.Style.FontWeight >= 600,
-			Italic:     b.Style.FontStyle == "italic",
-			Mono:       b.Style.FontFamily == "monospace",
-			FontFamily: b.Style.FontFamilyRaw,
-			AccentColor: b.Style.AccentColor,
-			HasAccent:  b.Style.HasAccentColor,
-			Opacity:    opacity,
-			Control:    b.Control,
-			Checked:    checked,
-			Focused:    focused,
+			Kind:                CmdControl,
+			Rect:                Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			Text:                b.ControlText,
+			Color:               withOpacity(b.Style.Color, opacity),
+			FontSize:            b.Style.FontSize,
+			Bold:                b.Style.FontWeight >= 600,
+			Italic:              b.Style.FontStyle == "italic",
+			Mono:                b.Style.FontFamily == "monospace",
+			FontFamily:          b.Style.FontFamilyRaw,
+			AccentColor:         b.Style.AccentColor,
+			HasAccent:           b.Style.HasAccentColor,
+			Opacity:             opacity,
+			Control:             b.Control,
+			Checked:             checked,
+			Focused:             focused,
 			Placeholder:         b.Placeholder,
 			PlaceholderColor:    b.Style.PlaceholderColor,
 			HasPlaceholderColor: b.Style.HasPlaceholderColor,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   fgSub,
+			ZIndex:              z,
+			PaintOrder:          order,
+			SubOrder:            fgSub,
 		})
 		return
 	}
@@ -525,31 +527,33 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		col := withOpacity(fillCol, opacity)
 		if len(b.Style.TextShadows) > 0 {
 			*cmds = append(*cmds, Command{
-				Kind:       CmdTextShadow,
-				Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
-				Text:       b.Text,
-				Shadows:    b.Style.TextShadows,
-				FontSize:   b.Style.FontSize,
-				Bold:       b.Style.FontWeight >= 600,
-				Italic:     b.Style.FontStyle == "italic",
-				Mono:       b.Style.FontFamily == "monospace",
-				FontFamily: b.Style.FontFamilyRaw,
-				Opacity:    opacity,
-				ZIndex:     z,
-				PaintOrder: order,
-				SubOrder:   fgSub,
+				Kind:         CmdTextShadow,
+				Rect:         Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+				HheaBaseline: true,
+				Text:         b.Text,
+				Shadows:      b.Style.TextShadows,
+				FontSize:     b.Style.FontSize,
+				Bold:         b.Style.FontWeight >= 600,
+				Italic:       b.Style.FontStyle == "italic",
+				Mono:         b.Style.FontFamily == "monospace",
+				FontFamily:   b.Style.FontFamilyRaw,
+				Opacity:      opacity,
+				ZIndex:       z,
+				PaintOrder:   order,
+				SubOrder:     fgSub,
 			})
 		}
 		*cmds = append(*cmds, Command{
-			Kind:       CmdText,
-			Rect:       Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
-			Text:       b.Text,
-			Color:      col,
-			FontSize:   b.Style.FontSize,
-			Bold:       b.Style.FontWeight >= 600,
-			Italic:     b.Style.FontStyle == "italic",
-			Mono:       b.Style.FontFamily == "monospace",
-			FontFamily: b.Style.FontFamilyRaw,
+			Kind:         CmdText,
+			Rect:         Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			HheaBaseline: true,
+			Text:         b.Text,
+			Color:        col,
+			FontSize:     b.Style.FontSize,
+			Bold:         b.Style.FontWeight >= 600,
+			Italic:       b.Style.FontStyle == "italic",
+			Mono:         b.Style.FontFamily == "monospace",
+			FontFamily:   b.Style.FontFamilyRaw,
 			LetterSpacing: b.Style.LetterSpacing.Resolve(css.ResolveCtx{
 				FontSize: b.Style.FontSize, RootFontSize: 16, ViewportW: 800, ViewportH: 600,
 			}),
@@ -562,10 +566,10 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			MaskRect:        bgRect,
 			MaskSize:        b.Style.MaskSize,
 			MaskPos:         b.Style.MaskPos,
-			Opacity:    opacity,
-			ZIndex:     z,
-			PaintOrder: order,
-			SubOrder:   fgSub,
+			Opacity:         opacity,
+			ZIndex:          z,
+			PaintOrder:      order,
+			SubOrder:        fgSub,
 		})
 		appendDecoration(cmds, b, col, opacity, z, order, fgSub)
 	}
