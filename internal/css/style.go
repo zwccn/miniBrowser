@@ -203,6 +203,9 @@ func AutoLength() Length { return Length{Unit: "auto"} }
 // Px 返回像素长度。
 func Px(v float64) Length { return Length{Val: v, Unit: "px"} }
 
+// Em 返回以元素自身字号为基准的长度。
+func Em(v float64) Length { return Length{Val: v, Unit: "em"} }
+
 // IsAuto 判断是否为 auto 或未指定。
 func (l Length) IsAuto() bool { return l.Unit == "auto" || l.Unit == "" }
 

@@ -768,29 +768,29 @@ func applyUA(s *ComputedStyle, tag string) {
 	case "h1":
 		s.FontSize = 32
 		s.FontWeight = 700
-		s.Margin = Edges{Px(21), Px(0), Px(21), Px(0)}
+		s.Margin = Edges{Em(0.67), Px(0), Em(0.67), Px(0)}
 	case "h2":
 		s.FontSize = 24
 		s.FontWeight = 700
-		s.Margin = Edges{Px(20), Px(0), Px(20), Px(0)}
+		s.Margin = Edges{Em(0.83), Px(0), Em(0.83), Px(0)}
 	case "h3":
 		s.FontSize = 18
 		s.FontWeight = 700
-		s.Margin = Edges{Px(16), Px(0), Px(16), Px(0)}
+		s.Margin = Edges{Em(1), Px(0), Em(1), Px(0)}
 	case "h4":
 		s.FontSize = 16
 		s.FontWeight = 700
-		s.Margin = Edges{Px(14), Px(0), Px(14), Px(0)}
+		s.Margin = Edges{Em(1.33), Px(0), Em(1.33), Px(0)}
 	case "h5":
 		s.FontSize = 13
 		s.FontWeight = 700
-		s.Margin = Edges{Px(12), Px(0), Px(12), Px(0)}
+		s.Margin = Edges{Em(1.67), Px(0), Em(1.67), Px(0)}
 	case "h6":
 		s.FontSize = 11
 		s.FontWeight = 700
-		s.Margin = Edges{Px(10), Px(0), Px(10), Px(0)}
+		s.Margin = Edges{Em(2.33), Px(0), Em(2.33), Px(0)}
 	case "p":
-		s.Margin = Edges{Px(16), Px(0), Px(16), Px(0)}
+		s.Margin = Edges{Em(1), Px(0), Em(1), Px(0)}
 	case "body":
 		s.Margin = Edges{Px(8), Px(8), Px(8), Px(8)}
 	}

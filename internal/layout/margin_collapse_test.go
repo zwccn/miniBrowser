@@ -70,3 +70,82 @@ func TestAdjacentBlockMarginCollapseAcrossWhitespace(t *testing.T) {
 		t.Errorf("h2/p 折叠间距异常: got %.2f, want ≈20 (max of 20,16)", gap23)
 	}
 }
+
+// TestParentChildMarginTopCollapse 覆盖父子 margin-top 折叠链（CSS 2.1 §8.3.1）：
+// 无边框/内边距/未建立 BFC 的 html>body>h1 三者连续折叠为 max(0,16,21)=21，
+// h1 的 border box 顶应位于 y≈21（而非 16+21=37）。
+func TestParentChildMarginTopCollapse(t *testing.T) {
+	src := `<html><head><style>
+		body { margin: 16px; }
+		h1 { font-size: 32px; margin: 21px 0; height: 40px; }
+	</style></head><body>
+		<h1>Heading</h1>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := (&Engine{Measurer: mcMeasurer{}}).Layout(doc, styles, 800, 600)
+
+	var h1 *Box
+	var walk func(*Box)
+	walk = func(b *Box) {
+		if b == nil {
+			return
+		}
+		if b.Node != nil && b.Node.Tag == "h1" {
+			h1 = b
+		}
+		for _, c := range b.Children {
+			walk(c)
+		}
+	}
+	walk(box)
+	if h1 == nil {
+		t.Fatal("未找到 h1")
+	}
+	// max(body.mt=16, h1.mt=21) = 21，而非相加 37。
+	if y := h1.Rect.Y; y < 20.0 || y > 22.0 {
+		t.Errorf("父子折叠后 h1 顶边异常: got %.2f, want ≈21 (max of 16,21)", y)
+	}
+}
+
+// TestParentChildCollapseBlockedByBFC 覆盖 BFC 阻断父子折叠：
+// 父级有 padding 或 overflow!=visible 时，子的 margin-top 不与父折叠。
+func TestParentChildCollapseBlockedByBFC(t *testing.T) {
+	src := `<html><head><style>
+		body { margin: 16px; padding: 1px; }
+		h1 { font-size: 32px; margin: 21px 0; height: 40px; }
+	</style></head><body>
+		<h1>Heading</h1>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := (&Engine{Measurer: mcMeasurer{}}).Layout(doc, styles, 800, 600)
+
+	var h1 *Box
+	var walk func(*Box)
+	walk = func(b *Box) {
+		if b == nil {
+			return
+		}
+		if b.Node != nil && b.Node.Tag == "h1" {
+			h1 = b
+		}
+		for _, c := range b.Children {
+			walk(c)
+		}
+	}
+	walk(box)
+	if h1 == nil {
+		t.Fatal("未找到 h1")
+	}
+	// body mt=16 + padding 1 + h1 mt=21 = 38，不折叠。
+	if y := h1.Rect.Y; y < 37.0 || y > 39.0 {
+		t.Errorf("BFC 阻断折叠后 h1 顶边异常: got %.2f, want ≈38 (16+1+21)", y)
+	}
+}

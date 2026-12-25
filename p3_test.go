@@ -159,7 +159,7 @@ func TestP3FloatAndClear(t *testing.T) {
 		.wrap { width: 300px; }
 		.left { float: left; width: 100px; height: 60px; }
 		.right { float: right; width: 80px; height: 40px; }
-		.text { }
+		.text { margin: 0; }
 		.clear { clear: both; height: 10px; }
 	</style>
 	<div class="wrap">

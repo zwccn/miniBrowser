@@ -124,6 +124,7 @@ type layoutSession struct {
 	positioned           []*Box // 绝对/固定定位盒，常规流结束后统一摆放
 	sticky               []*Box // sticky 盒，在常规流结束后按视口/约束矩形调整
 	paintOrder           int
+	skipTop              map[*Box]bool // 父子 margin-top 折叠链上需跳过自身 margin-top 的首子
 }
 
 // Layout 从 DOM 树与 ComputedStyle 生成渲染树（Box 树）。
@@ -295,7 +296,16 @@ func (fc *flowCtx) lineBounds() (float64, float64) {
 func (s *layoutSession) layoutBox(b *Box, originX, originY, availW, viewportH float64, ctx css.ResolveCtx) {
 	childCtx := ctx
 	childCtx.ContainingW = availW
+	// em 单位的 margin/padding 以元素自身字号为基准（CSS 规范），
+	// 而非父级字号；否则 UA 的 h1/p 等 em 外边距会被算错。
+	if b.Style.FontSize > 0 {
+		childCtx.FontSize = b.Style.FontSize
+	}
 	mar := b.Style.Margin.Resolve(childCtx)
+	// 父子 margin-top 折叠链上的首子已把 margin-top 让渡给祖先的 margin box。
+	if s.skipTop[b] {
+		mar.Top = 0
+	}
 	pad := b.Style.Padding.Resolve(childCtx)
 	bw := b.Style.BorderWidth
 	b.Margin = mar
@@ -352,7 +362,91 @@ func (s *layoutSession) layoutBox(b *Box, originX, originY, availW, viewportH fl
 	if contentW < 0 {
 		contentW = 0
 	}
+	// CSS 2.1 §8.3.1：无边框/内边距/未建立 BFC 的块盒，其 margin-top
+	// 与首个 in-flow 块级子的 margin-top 折叠为 max，并沿首子链级联。
+	// 抬高只在链的最顶端（未被跳过的盒）发生一次，链上首子跳过自身 margin-top。
+	if !s.skipTop[b] {
+		if chainTop, first := s.collapseTopChain(b, childCtx); first != nil && chainTop > mar.Top {
+			mar.Top = chainTop
+			b.Margin = mar
+			contentY = originY + mar.Top + bw + pad.Top
+		}
+	}
 	s.layoutBoxContent(b, contentX, contentY, contentW, viewportH, ctx, 0)
+}
+
+// canCollapseWithChildren 判断盒 b 是否允许与首/末 in-flow 块级子折叠垂直 margin：
+// 无边框、无上下内边距、未建立 BFC（overflow != visible、flex/grid/inline-block 等）。
+// 必须基于 Style 而非已解析的 b.Padding：折叠链在父布局阶段提前评估子盒，
+// 此时子盒尚未 layoutBox，其 b.Padding 仍为零值。
+func canCollapseWithChildren(b *Box, ctx css.ResolveCtx) bool {
+	if b.Style.BorderWidth > 0 || b.Style.BorderStyle != "none" {
+		return false
+	}
+	c := ctx
+	if b.Style.FontSize > 0 {
+		c.FontSize = b.Style.FontSize
+	}
+	if b.Style.Padding.Top.Resolve(c) > 0 || b.Style.Padding.Bottom.Resolve(c) > 0 {
+		return false
+	}
+	if b.Style.Overflow != "visible" {
+		return false
+	}
+	// float / absolute / fixed 建立 BFC，不与子折叠；inline-block 同理。
+	if b.Style.Float != "none" || b.Style.Position == "absolute" || b.Style.Position == "fixed" {
+		return false
+	}
+	switch b.Display {
+	case "block", "list-item":
+	default:
+		return false
+	}
+	return true
+}
+
+// firstInFlowBlockChild 返回 b 的首个 in-flow 块级子；若首个可见内容之前有
+// 行内文本、inline-block 或 clear 打断则返回 nil（纯空白文本节点不影响折叠）。
+func (s *layoutSession) firstInFlowBlockChild(b *Box) *Box {
+	for _, c := range b.Children {
+		if c.Style.Position == "absolute" || c.Style.Position == "fixed" || c.Style.Float != "none" {
+			continue
+		}
+		if c.Node != nil && c.Node.Type == dom.TextNode && strings.TrimSpace(c.Text) == "" {
+			continue
+		}
+		if c.Style.Clear != "none" {
+			return nil
+		}
+		switch c.Display {
+		case "block", "list-item", "flex", "grid", "table":
+			return c
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// collapseTopChain 沿首 in-flow 块级子链收集可折叠的 margin-top，返回链上最大值
+// 与首个块级子；同时把链上每个首子标记到 skipTop（布局时跳过其自身 margin-top）。
+func (s *layoutSession) collapseTopChain(b *Box, ctx css.ResolveCtx) (float64, *Box) {
+	if !canCollapseWithChildren(b, ctx) {
+		return 0, nil
+	}
+	c := s.firstInFlowBlockChild(b)
+	if c == nil {
+		return 0, nil
+	}
+	if s.skipTop == nil {
+		s.skipTop = make(map[*Box]bool)
+	}
+	s.skipTop[c] = true
+	best := c.Style.Margin.Top.Resolve(ctx)
+	if deeper, _ := s.collapseTopChain(c, ctx); deeper > best {
+		best = deeper
+	}
+	return best, c
 }
 
 // layoutBoxContent 在已知内容盒位置与宽度的前提下布局子节点，并确定内容盒高度。
