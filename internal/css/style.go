@@ -206,26 +206,35 @@ func Px(v float64) Length { return Length{Val: v, Unit: "px"} }
 // IsAuto 判断是否为 auto 或未指定。
 func (l Length) IsAuto() bool { return l.Unit == "auto" || l.Unit == "" }
 
-// Resolve 把长度换算为像素。
+// Resolve 把长度换算为像素（百分比按横轴 containing block 宽度解析）。
 func (l Length) Resolve(c ResolveCtx) float64 {
+	return l.resolve(c, false)
+}
+
+// ResolveY 按纵轴基准解析长度（百分比参照 containing block 高度，常用于 height/top/bottom）。
+func (l Length) ResolveY(c ResolveCtx) float64 {
+	return l.resolve(c, true)
+}
+
+func (l Length) resolve(c ResolveCtx, vertical bool) float64 {
 	if l.IsAuto() {
 		return 0
 	}
 	if len(l.Clamp) >= 3 {
-		lo, mid, hi := l.Clamp[0].Resolve(c), l.Clamp[1].Resolve(c), l.Clamp[2].Resolve(c)
+		lo, mid, hi := l.Clamp[0].resolve(c, vertical), l.Clamp[1].resolve(c, vertical), l.Clamp[2].resolve(c, vertical)
 		return math.Max(lo, math.Min(mid, hi))
 	}
 	if len(l.Calc) > 0 {
 		sum := 0.0
 		for _, t := range l.Calc {
-			sum += (Length{Val: t.Val, Unit: t.Unit}).resolveSingle(c)
+			sum += (Length{Val: t.Val, Unit: t.Unit}).resolveSingle(c, vertical)
 		}
 		return sum
 	}
-	return l.resolveSingle(c)
+	return l.resolveSingle(c, vertical)
 }
 
-func (l Length) resolveSingle(c ResolveCtx) float64 {
+func (l Length) resolveSingle(c ResolveCtx, vertical bool) float64 {
 	root := c.RootFontSize
 	if root <= 0 {
 		root = 16
@@ -259,6 +268,13 @@ func (l Length) resolveSingle(c ResolveCtx) float64 {
 	case "ex":
 		return l.Val * c.FontSize * 0.5
 	case "%":
+		if vertical {
+			basis := c.ContainingH
+			if basis <= 0 {
+				basis = c.ViewportH
+			}
+			return l.Val * basis / 100
+		}
 		return l.Val * c.ContainingW / 100
 	default:
 		return l.Val
@@ -503,10 +519,16 @@ type ComputedStyle struct {
 	BackgroundLayers []BackgroundLayer // 多背景图层（CSS Backgrounds L3）
 	BackgroundClip   string            // border-box | padding-box | content-box
 	BackgroundOrigin string            // border-box | padding-box | content-box
-	MaskImage        BackgroundImage   // mask-image / -webkit-mask-image（径向遮罩）
+	MaskImage        BackgroundImage   // mask-image / -webkit-mask-image（径向/线性遮罩）
+	MaskLinear       *LinearGradient   // mask-image: linear-gradient(...)（水平扫染遮罩）
+	MaskSize         BackgroundSize    // mask-size
+	MaskPos          BackgroundPosition // mask-position
+	MaskRepeat       BackgroundRepeat  // mask-repeat
 	TextStrokeWidth  float64           // -webkit-text-stroke-width
 	TextStrokeColor  Color             // -webkit-text-stroke-color
 	HasTextStroke    bool
+	TextFillColor    Color             // -webkit-text-fill-color（覆盖 color 填充字形）
+	HasTextFillColor bool
 	OutlineStyle    string
 	OutlineWidth    float64
 	OutlineColor    Color
@@ -858,6 +880,17 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			}
 		case "mask-image", "-webkit-mask-image":
 			s.MaskImage = ParseBackgroundImage(v)
+			if s.MaskImage.Kind == "linear-gradient" {
+				s.MaskLinear = s.MaskImage.Gradient
+			} else {
+				s.MaskLinear = nil
+			}
+		case "mask-size", "-webkit-mask-size":
+			s.MaskSize = ParseBackgroundSize(v)
+		case "mask-position", "-webkit-mask-position":
+			s.MaskPos = ParseBackgroundPosition(v)
+		case "mask-repeat", "-webkit-mask-repeat":
+			s.MaskRepeat = ParseBackgroundRepeat(v)
 		case "-webkit-text-stroke":
 			applyWebkitTextStroke(s, v, ctx)
 		case "-webkit-text-stroke-width":
@@ -868,6 +901,11 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 		case "-webkit-text-stroke-color":
 			if col, ok := ParseColor(v); ok {
 				s.TextStrokeColor = col
+			}
+		case "-webkit-text-fill-color", "text-fill-color":
+			if col, ok := ParseColor(v); ok {
+				s.TextFillColor = col
+				s.HasTextFillColor = true
 			}
 		case "font-size":
 			if f, ok := parseFontSize(v, ctx); ok {

@@ -81,6 +81,12 @@ type Command struct {
 	TextStrokeWidth  float64
 	TextStrokeColor  css.Color
 	HasTextStroke    bool
+	TextFillLayers   []css.BackgroundLayer // background-clip: text 的渐变填充层（顶层在前）
+	TextFillRect     Rect                  // 渐变填充的坐标区域
+	MaskLinear       *css.LinearGradient   // mask-image: linear-gradient(...) 水平扫染遮罩
+	MaskRect         Rect                  // mask 参照盒（border box）
+	MaskSize         css.BackgroundSize
+	MaskPos          css.BackgroundPosition
 	BgClipRect       *Rect // background-clip 区域（nil 表示不额外裁剪）
 	BackgroundSize   css.BackgroundSize
 	BackgroundPos    css.BackgroundPosition
@@ -242,6 +248,8 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 	if b.CollapseMode {
 		bgRect = Rect{X: b.CollapseRect.X, Y: b.CollapseRect.Y, W: b.CollapseRect.W, H: b.CollapseRect.H}
 	}
+	// background-clip: text 的渐变层不画成矩形，转交文本绘制按字形裁切
+	var textFillLayers []css.BackgroundLayer
 	// box-shadow 位于元素背景之下
 	if len(b.Style.Shadows) > 0 && opacity > 0 {
 		*cmds = append(*cmds, Command{
@@ -283,6 +291,10 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		for i := len(layers) - 1; i >= 0; i-- {
 			layer := layers[i]
 			if layer.Image.Kind == "none" {
+				continue
+			}
+			if layer.Clip == "text" {
+				textFillLayers = append(textFillLayers, layer)
 				continue
 			}
 			img := b.Background
@@ -505,8 +517,12 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		})
 	}
 	// 文本节点（color:transparent 但带 -webkit-text-stroke 时仍需绘制描边）
-	if b.Text != "" && (b.Style.Color.A > 0 || b.Style.HasTextStroke) {
-		col := withOpacity(b.Style.Color, opacity)
+	fillCol := b.Style.Color
+	if b.Style.HasTextFillColor {
+		fillCol = b.Style.TextFillColor
+	}
+	if b.Text != "" && (fillCol.A > 0 || b.Style.HasTextStroke || len(textFillLayers) > 0) {
+		col := withOpacity(fillCol, opacity)
 		if len(b.Style.TextShadows) > 0 {
 			*cmds = append(*cmds, Command{
 				Kind:       CmdTextShadow,
@@ -540,6 +556,12 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 			TextStrokeWidth: b.Style.TextStrokeWidth,
 			TextStrokeColor: withOpacity(b.Style.TextStrokeColor, opacity),
 			HasTextStroke:   b.Style.HasTextStroke,
+			TextFillLayers:  textFillLayers,
+			TextFillRect:    bgRect,
+			MaskLinear:      b.Style.MaskLinear,
+			MaskRect:        bgRect,
+			MaskSize:        b.Style.MaskSize,
+			MaskPos:         b.Style.MaskPos,
 			Opacity:    opacity,
 			ZIndex:     z,
 			PaintOrder: order,

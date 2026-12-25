@@ -154,6 +154,44 @@ func (e *MoeEngine) installDOMAPI(n *dom.Node, obj *engine.Object) {
 		}
 		return moejs.Null(), nil
 	})
+	e.defineMethod(obj, "querySelector", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) == 0 || n.HTMLNode() == nil {
+			return moejs.Null(), nil
+		}
+		sel, err := cascadia.Parse(css.RewriteDynamicPseudo(args[0].String()))
+		if err != nil {
+			return moejs.Null(), nil
+		}
+		var found *dom.Node
+		walkDom(n, func(c *dom.Node) {
+			if found != nil || c == n || c.Type != dom.ElementNode || c.HTMLNode() == nil {
+				return
+			}
+			if sel.Match(c.HTMLNode()) {
+				found = c
+			}
+		})
+		return e.valueForNode(found), nil
+	})
+	e.defineMethod(obj, "querySelectorAll", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if len(args) == 0 || n.HTMLNode() == nil {
+			return engine.ObjectValue(e.rt.Realm().NewArray()), nil
+		}
+		sel, err := cascadia.Parse(css.RewriteDynamicPseudo(args[0].String()))
+		if err != nil {
+			return engine.ObjectValue(e.rt.Realm().NewArray()), nil
+		}
+		var vals []moejs.Value
+		walkDom(n, func(c *dom.Node) {
+			if c == n || c.Type != dom.ElementNode || c.HTMLNode() == nil {
+				return
+			}
+			if sel.Match(c.HTMLNode()) {
+				vals = append(vals, e.valueForNode(c))
+			}
+		})
+		return engine.ObjectValue(e.rt.Realm().NewArrayFromSlice(vals)), nil
+	})
 	e.defineMethod(obj, "getElementsByTagName", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		if len(args) == 0 {
 			return engine.ObjectValue(e.rt.Realm().NewArray()), nil

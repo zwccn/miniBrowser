@@ -60,6 +60,8 @@ type MoeEngine struct {
 	rafTimers      map[int]int
 
 	styleProvider       func(*dom.Node) (css.ComputedStyle, bool)
+	textMeasurer        func(s string, fontSize float64, fontWeight int) float64 // 供 Range 几何使用
+	docWriter           func([]DocWriteItem)                                    // document.write 资源回调
 	datasetObjs         map[*dom.Node]*engine.Object
 	datasetProxyFactory moejs.Value // DOMStringMap Proxy 工厂
 	customEvents  map[*engine.Object]*event.Event
@@ -94,13 +96,18 @@ func NewMoeEngine(doc *dom.Document) *MoeEngine {
 	docObj := e.buildDocument()
 	e.docObj = docObj
 	e.installDocumentAPI(docObj)
+	e.installFontsAPI(docObj)
+	e.installRangeAPI(docObj)
+	e.installDocumentWrite(docObj)
 	_ = e.rt.SetGlobal("document", docObj)
 	_ = e.rt.SetGlobal("console", e.buildConsole())
-	winObj := e.rt.Realm().NewObject()
+	// window 指向全局对象本身，使 window.foo = x 与裸标识符 foo 互通（浏览器语义）。
+	winObj := e.rt.Realm().Global
 	e.defineValue(winObj, "document", engine.ObjectValue(docObj))
 	e.defineValue(winObj, "console", engine.ObjectValue(e.buildConsole()))
 	_ = e.rt.SetGlobal("window", engine.ObjectValue(winObj))
 	e.windowObj = winObj
+	e.installPerformanceAPI(winObj)
 	e.installWindowTimers(winObj)
 	e.installWindowAPI(winObj)
 	e.installEventConstructor(winObj)
@@ -626,6 +633,7 @@ func (e *MoeEngine) buildStyle(el *dom.Node) *engine.Object {
 				return moejs.Undefined(), nil
 			})
 	}
+	e.installStyleMethods(obj, el)
 	return obj
 }
 

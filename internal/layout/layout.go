@@ -1099,12 +1099,12 @@ func (s *layoutSession) finalizeBoxHeight(b *Box, ctx css.ResolveCtx) {
 		b.Rect.H = b.Rect.W / b.Style.AspectRatio
 	}
 	if !b.Style.MinHeight.IsAuto() {
-		if h := b.Style.MinHeight.Resolve(ctx); h > b.Rect.H {
+		if h := b.Style.MinHeight.ResolveY(ctx); h > b.Rect.H {
 			b.Rect.H = h
 		}
 	}
 	if !b.Style.MaxHeight.IsAuto() {
-		if h := b.Style.MaxHeight.Resolve(ctx); h < b.Rect.H {
+		if h := b.Style.MaxHeight.ResolveY(ctx); h < b.Rect.H {
 			b.Rect.H = h
 		}
 	}

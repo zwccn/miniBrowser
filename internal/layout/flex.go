@@ -54,8 +54,8 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 				mainSize = 0
 			}
 	} else {
-		// 显式高度减去上下 padding/border 得到主轴内容高度。
-		mainSize = b.Style.Height.Resolve(c) - b.Padding.Top - b.Padding.Bottom - b.BorderWidth*2
+		// 显式高度减去上下 padding/border 得到主轴内容高度（百分比按纵轴基准解析）。
+		mainSize = b.Style.Height.ResolveY(c) - b.Padding.Top - b.Padding.Bottom - b.BorderWidth*2
 		if mainSize < 0 {
 			mainSize = 0
 		}
@@ -151,7 +151,7 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 		crossSize = totalCross
 		targetH := forcedH
 		if !b.Style.Height.IsAuto() {
-			targetH = b.Style.Height.Resolve(c)
+			targetH = b.Style.Height.ResolveY(c)
 		}
 		if targetH > crossSize {
 			crossSize = targetH
@@ -270,7 +270,7 @@ func (s *layoutSession) makeFlexItem(box *Box, c css.ResolveCtx, isRow bool, con
 		}
 		it.base = v + mar.Left + mar.Right
 	case !isRow && !st.Height.IsAuto():
-		v := st.Height.Resolve(c)
+		v := st.Height.ResolveY(c)
 		if st.BoxSizing != "border-box" {
 			v += pad.Top + pad.Bottom + bw*2
 		}
@@ -333,7 +333,7 @@ func (s *layoutSession) flexCrossSize(it *flexItem, c css.ResolveCtx, isRow bool
 	st := it.box.Style
 	if isRow {
 		if !st.Height.IsAuto() {
-			return st.Height.Resolve(c), false
+			return st.Height.ResolveY(c), false
 		}
 		itemCtx := c
 		measureW := it.main - it.mar.Left - it.mar.Right - it.bw*2 - it.pad.Left - it.pad.Right

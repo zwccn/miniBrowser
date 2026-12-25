@@ -292,7 +292,7 @@ func defaultBackgroundLayer() BackgroundLayer {
 
 func validBackgroundBox(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "border-box", "padding-box", "content-box":
+	case "border-box", "padding-box", "content-box", "text":
 		return true
 	}
 	return false
@@ -349,7 +349,7 @@ func applyBackgroundProperty(s *ComputedStyle, prop, raw string) {
 			layer.Pos = ParseBackgroundPosition(p)
 		case "background-repeat":
 			layer.Repeat = ParseBackgroundRepeat(p)
-		case "background-clip":
+		case "background-clip", "-webkit-background-clip":
 			if validBackgroundBox(p) {
 				layer.Clip = strings.ToLower(p)
 			}

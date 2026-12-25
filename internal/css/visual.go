@@ -270,7 +270,7 @@ func ParseBackgroundSize(s string) BackgroundSize {
 	case "auto", "":
 		return BackgroundSize{Kind: "auto"}
 	}
-	parts := strings.Fields(low)
+	parts := splitStyleTokens(low)
 	if len(parts) == 1 {
 		if l, ok := parseLength(parts[0]); ok {
 			return BackgroundSize{Kind: "explicit", W: l, H: AutoLength()}

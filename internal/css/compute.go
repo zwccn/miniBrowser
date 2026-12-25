@@ -207,6 +207,41 @@ func NewEngineWithEnv(doc *dom.Document, loader base.Loader, pageRef string, env
 	return e
 }
 
+// AppendStyleText 在现有样式表之后追加一段作者样式（供 document.write 与动态 <style> 使用）。
+// 追加的规则拥有更高的级联顺序，与原样式表保持同一 @layer 次序。
+func (e *Engine) AppendStyleText(text string) {
+	if e == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	e.fontFaces = append(e.fontFaces, ParseFontFaces(text)...)
+	for name, frames := range ParseKeyframes(text) {
+		e.keyframes[name] = frames
+	}
+	for k, v := range ParsePropertyMap(text) {
+		e.propertyRules[k] = v
+	}
+	rules := ParseStylesheetWithEnv(text, e.mediaEnv)
+	layerOrder := make(map[string]int)
+	order := len(e.sheetRules)
+	for _, r := range rules {
+		if r.Layer != "" {
+			if _, ok := layerOrder[r.Layer]; !ok {
+				layerOrder[r.Layer] = order
+				order++
+			}
+		}
+		if hasRelationalSelector(r.Selector) {
+			e.relational = true
+		}
+	}
+	for i := range rules {
+		if rules[i].Layer != "" {
+			rules[i].LayerOrder = layerOrder[rules[i].Layer]
+		}
+	}
+	e.sheetRules = append(e.sheetRules, compileRules(rules, len(e.sheetRules), false)...)
+}
+
 // PropertyRules 返回样式表中声明的 @property 注册规则。
 func (e *Engine) PropertyRules() map[string]PropertyRule {
 	if e == nil {

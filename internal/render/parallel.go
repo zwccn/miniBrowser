@@ -15,6 +15,9 @@ var parallelWorkerCap = 0
 func parallelRows(y0, y1 int, fn func(a, b int)) {
 	n := y1 - y0
 	if n < 2 {
+		if n == 1 {
+			fn(y0, y1)
+		}
 		return
 	}
 	workers := parallelWorkerCap
@@ -34,10 +37,10 @@ func parallelRows(y0, y1 int, fn func(a, b int)) {
 // parallelRowsN 是并行行的实现，workers 为并发度（1 即串行）。
 func parallelRowsN(y0, y1, workers int, fn func(a, b int)) {
 	n := y1 - y0
-	if n < 2 {
+	if n < 1 {
 		return
 	}
-	if workers <= 1 {
+	if n == 1 || workers <= 1 {
 		fn(y0, y1)
 		return
 	}

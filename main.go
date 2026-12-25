@@ -322,12 +322,43 @@ func main() {
 		render.ClearGradientCache()
 		render.ClearBackdropCache()
 		render.ClearTextCache()
+		render.ClearTextFillCache()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
 		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
 		s.animator.Apply(doc, initStyles, 0)
 		s.engine.SetStyleProvider(func(n *dom.Node) (css.ComputedStyle, bool) {
 			st, ok := initStyles[n]
 			return st, ok
+		})
+		s.engine.SetTextMeasurer(func(s string, fontSize float64, fontWeight int) float64 {
+			w, _ := fonts.MeasureText(s, fontSize, fontWeight)
+			return w
+		})
+		// document.write 动态注入的 <script>/<link>/<style> 同步加载执行。
+		s.engine.SetDocumentWrite(func(items []js.DocWriteItem) {
+			for _, it := range items {
+				code := it.Code
+				if it.Src != "" {
+					target := base.ResolveURL(baseRef, it.Src)
+					data, err := ld.Fetch(target)
+					if err != nil {
+						log.Printf("document.write 加载失败 (%s): %v", target, err)
+						continue
+					}
+					code = string(data)
+					if it.Kind == "style" {
+						cssEngine.AppendStyleText(code)
+					} else if _, err := s.engine.ExecNamed(target, code); err != nil {
+						log.Printf("执行脚本失败 (%s): %v", target, err)
+					}
+					continue
+				}
+				if it.Kind == "style" {
+					cssEngine.AppendStyleText(code)
+				} else if _, err := s.engine.ExecNamed("document-write.js", code); err != nil {
+					log.Printf("执行脚本失败 (document-write.js): %v", err)
+				}
+			}
 		})
 		initBox := (&layout.Engine{Measurer: fonts, Images: assets, PseudoStyles: initPseudos}).Layout(doc, initStyles, float64(winW), float64(winH))
 		s.disp.Viewport = &vp

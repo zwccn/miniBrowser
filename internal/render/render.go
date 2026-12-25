@@ -549,6 +549,43 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		case paint.CmdText:
 			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移
 			bx, by := cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85
+			var tmask *textMask
+			if cmd.MaskLinear != nil {
+				if tx, ty, ok := pureTranslation(cmd); ok {
+					tmask = prepareTextMask(cmd, tx, ty)
+				}
+			}
+			// background-clip: text：渐变按字形 coverage 裁切，替代画成整块矩形。
+			if len(cmd.TextFillLayers) > 0 && dst != nil {
+				if tx, ty, ok := pureTranslation(cmd); ok && cmd.BlendMode == "" && cmd.Filter == "" {
+					ebx, eby := bx+tx, by+ty
+					key, ix, iy := textSpriteKeyOf(cmd, ebx, eby)
+					sprite := textSpriteGet(key)
+					if sprite == nil {
+						sprite = renderTextSprite(fonts, cmd, key)
+						if sprite != nil {
+							textSpritePut(key, sprite)
+						}
+					}
+					fill := textFillImage(cmd.TextFillLayers, cmd.TextFillRect.W, cmd.TextFillRect.H)
+					if sprite != nil && fill != nil {
+						var clip *paint.Rect
+						if cmd.Clip != nil {
+							c := paint.Rect{X: cmd.Clip.X + tx, Y: cmd.Clip.Y + ty, W: cmd.Clip.W, H: cmd.Clip.H}
+							clip = &c
+						}
+						cov := applyTextMask(sprite.img, ix-sprite.ox, iy-sprite.oy, tmask)
+						blitTextGradient(dst, cov, fill,
+							ix-sprite.ox, iy-sprite.oy,
+							int(math.Floor(cmd.TextFillRect.X+tx)), int(math.Floor(cmd.TextFillRect.Y+ty)), clip)
+						cc.ResizeTarget().NotifyPixelsChanged()
+						if prof != nil {
+							label = "Text/gradient"
+						}
+						break
+					}
+				}
+			}
 			if tx, ty, ok := pureTranslation(cmd); ok && canCacheTextSprite(dst, cmd) {
 				// cc.Transform 在 cc.ClipRect 之前，故基线与 clip 均处于平移后坐标系。
 				ebx, eby := bx+tx, by+ty
@@ -566,7 +603,8 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 						c := paint.Rect{X: cmd.Clip.X + tx, Y: cmd.Clip.Y + ty, W: cmd.Clip.W, H: cmd.Clip.H}
 						clip = &c
 					}
-					blitTextSprite(dst, sprite.img, ix-sprite.ox, iy-sprite.oy, cmd.Color, clip)
+					cov := applyTextMask(sprite.img, ix-sprite.ox, iy-sprite.oy, tmask)
+					blitTextSprite(dst, cov, ix-sprite.ox, iy-sprite.oy, cmd.Color, clip)
 					cc.ResizeTarget().NotifyPixelsChanged()
 					if prof != nil {
 						label = "Text/fast"

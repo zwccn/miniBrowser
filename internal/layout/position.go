@@ -78,7 +78,10 @@ func (b *Box) ParentRectWidth() float64 {
 // layoutPositioned 在常规流结束后摆放 absolute / fixed 元素。
 func (s *layoutSession) layoutPositioned(root *Box, ctx css.ResolveCtx) {
 	s.collectSticky(root)
-	for _, b := range s.positioned {
+	// 用索引遍历：摆放一个定位盒时会递归布局其内容并可能收集嵌套的 absolute/fixed 子元素，
+	// 这些新元素需要继续定位，且其 containingBlock 依赖父盒已完成的几何。
+	for i := 0; i < len(s.positioned); i++ {
+		b := s.positioned[i]
 		cb := s.containingBlock(b)
 		c := css.ResolveCtx{
 			FontSize: b.Style.FontSize, RootFontSize: ctx.RootFontSize,
