@@ -181,6 +181,7 @@ func (fb *FontBook) RegisterFontFace(data []byte, family string, weight int, ita
 	fb.measureMu.Lock()
 	fb.measure = make(map[measureKey][2]float64)
 	fb.measureMu.Unlock()
+	ClearTextCache()
 	return nil
 }
 
@@ -196,6 +197,7 @@ func (fb *FontBook) ClearCustomFonts() {
 	fb.measureMu.Lock()
 	fb.measure = make(map[measureKey][2]float64)
 	fb.measureMu.Unlock()
+	ClearTextCache()
 }
 
 func normalizeFamily(family string) string {
@@ -546,7 +548,33 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			}
 		case paint.CmdText:
 			// gg 的 DrawString y 是基线，这里加上近似 ascent 偏移
-			drawTextRun(cc, fonts, cmd, cmd.Color, cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85)
+			bx, by := cmd.Rect.X, cmd.Rect.Y+cmd.FontSize*0.85
+			if tx, ty, ok := pureTranslation(cmd); ok && canCacheTextSprite(dst, cmd) {
+				// cc.Transform 在 cc.ClipRect 之前，故基线与 clip 均处于平移后坐标系。
+				ebx, eby := bx+tx, by+ty
+				key, ix, iy := textSpriteKeyOf(cmd, ebx, eby)
+				sprite := textSpriteGet(key)
+				if sprite == nil {
+					sprite = renderTextSprite(fonts, cmd, key)
+					if sprite != nil {
+						textSpritePut(key, sprite)
+					}
+				}
+				if sprite != nil {
+					var clip *paint.Rect
+					if cmd.Clip != nil {
+						c := paint.Rect{X: cmd.Clip.X + tx, Y: cmd.Clip.Y + ty, W: cmd.Clip.W, H: cmd.Clip.H}
+						clip = &c
+					}
+					blitTextSprite(dst, sprite.img, ix-sprite.ox, iy-sprite.oy, cmd.Color, clip)
+					cc.ResizeTarget().NotifyPixelsChanged()
+					if prof != nil {
+						label = "Text/fast"
+					}
+					break
+				}
+			}
+			drawTextRun(cc, fonts, cmd, cmd.Color, bx, by)
 		case paint.CmdTextShadow:
 			drawTextShadow(cc, fonts, cmd)
 		case paint.CmdShadow:

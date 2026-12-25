@@ -321,6 +321,7 @@ func main() {
 		fonts.ClearCustomFonts()
 		render.ClearGradientCache()
 		render.ClearBackdropCache()
+		render.ClearTextCache()
 		loadFontFaces(fonts, cssEngine.FontFaces(), ld, baseRef)
 		initStyles, initPseudos := cssEngine.ComputeWithPseudo(doc, float64(winW), float64(winH))
 		s.animator.Apply(doc, initStyles, 0)
