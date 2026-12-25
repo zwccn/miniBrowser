@@ -153,6 +153,10 @@ func main() {
 		log.Fatalf("初始化字体失败: %v", err)
 	}
 	defer fonts.Close()
+	// line-height: normal 按元素自身字体的 hhea 指标解析（与 Chrome 一致）。
+	css.SetLineHeightProvider(func(family string, size float64, weight int, italic bool) float64 {
+		return fonts.NormalLineHeight(family, size, weight, italic)
+	})
 	if fonts.HasCJK() {
 		log.Printf("CJK 字体已启用: %s", *fontPath)
 	} else {

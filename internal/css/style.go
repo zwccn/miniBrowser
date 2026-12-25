@@ -494,6 +494,7 @@ type ComputedStyle struct {
 	BorderRadiusPct float64 // border-radius 百分比值（如 50 表示 50%），>0 时按盒自身宽高解析
 	AspectRatio     float64 // width / height，0 表示 auto
 	LineHeight      float64 // 行高倍数
+	LineHeightIsNormal bool // line-height: normal（可继承关键字，需按各元素自身字体度量解析）
 	TextAlign       string // "left" | "center" | "right"
 	TextDecoration  string // "none" | "underline" | "line-through" | "overline"
 	WhiteSpace      string // "normal" | "nowrap" | "pre" | "pre-wrap"
@@ -645,6 +646,7 @@ func DefaultStyle() ComputedStyle {
 		BoxSizing:      "content-box",
 		BorderStyle:    "none",
 		LineHeight:     1.2,
+		LineHeightIsNormal: true,
 		TextAlign:      "left",
 		TextDecoration: "none",
 		WhiteSpace:     "normal",
@@ -1064,19 +1066,23 @@ func (s *ComputedStyle) ApplyWith(c ResolveCtx, decls []Declaration) {
 			lhCtx.LineHeight = ctx.FontSize
 			if strings.EqualFold(v, "normal") {
 				s.LineHeight = 1.2
+				s.LineHeightIsNormal = true
 			} else if l, ok := parseLength(v); ok {
 				switch l.Unit {
 				case "px", "pt":
 					if s.FontSize > 0 {
 						s.LineHeight = l.Resolve(lhCtx) / s.FontSize
+						s.LineHeightIsNormal = false
 					}
 				default:
 					if px := l.Resolve(lhCtx); px > 0 {
 						s.LineHeight = px / s.FontSize
+						s.LineHeightIsNormal = false
 					}
 				}
 			} else if f, ok := parseCSSFloat(v); ok && f > 0 {
 				s.LineHeight = f
+				s.LineHeightIsNormal = false
 			}
 		case "scrollbar-gutter":
 			low := strings.ToLower(v)

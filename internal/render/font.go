@@ -24,12 +24,14 @@ func systemCJKCandidates() cjkFontCandidate {
 		root = filepath.Join(root, "Fonts")
 		return cjkFontCandidate{
 			regular: []string{
+				filepath.Join(root, "Noto Sans SC (TrueType).otf"),
 				filepath.Join(root, "Deng.ttf"),
 				filepath.Join(root, "msyh.ttc"),
 				filepath.Join(root, "simhei.ttf"),
 				filepath.Join(root, "simsun.ttc"),
 			},
 			bold: []string{
+				filepath.Join(root, "Noto Sans SC Bold (TrueType).otf"),
 				filepath.Join(root, "Dengb.ttf"),
 				filepath.Join(root, "msyhbd.ttc"),
 				filepath.Join(root, "simhei.ttf"),
@@ -68,6 +70,12 @@ func firstExisting(paths []string) string {
 	return ""
 }
 
+// cjkFontPaths 返回当前平台 CJK 回退字体的常规/粗体实际路径（供行高指标读取复用）。
+func cjkFontPaths() (regular, bold string) {
+	cand := systemCJKCandidates()
+	return firstExisting(cand.regular), firstExisting(cand.bold)
+}
+
 // loadCJKSources 加载常规与粗体两份系统 CJK 字体源。
 // cjkPath 非空时只加载该单一来源（显式指定，不再自动探测）；
 // 为空时在常见系统字体目录中查找，找不到则返回空映射（退化为仅拉丁字库）。
@@ -83,9 +91,7 @@ func loadCJKSources(cjkPath string) map[bool]*text.FontSource {
 		return sources
 	}
 
-	cand := systemCJKCandidates()
-	regular := firstExisting(cand.regular)
-	bold := firstExisting(cand.bold)
+	regular, bold := cjkFontPaths()
 	var regSrc, boldSrc *text.FontSource
 	if regular != "" {
 		regSrc, _ = text.NewFontSourceFromFile(regular)

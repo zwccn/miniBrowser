@@ -31,6 +31,16 @@ var dynamicPseudoAttrs = strings.NewReplacer(
 	":valid", "["+ValidAttr+"]",
 )
 
+// lineHeightProvider 由宿主注入，按元素自身字体返回 line-height: normal 的像素行高。
+// Chrome 依据字体 hhea 指标计算 normal 行高，不同字体族倍数不同，需在样式计算阶段
+// 结合该元素实际字体解析（normal 是可继承关键字，不能固定为一个全局倍数）。
+var lineHeightProvider func(family string, size float64, weight int, italic bool) float64
+
+// SetLineHeightProvider 注入 normal 行高提供方；传 nil 恢复默认 1.2 倍数。
+func SetLineHeightProvider(fn func(family string, size float64, weight int, italic bool) float64) {
+	lineHeightProvider = fn
+}
+
 // RewriteDynamicPseudo 把 :hover/:focus/:valid/:invalid 等动态伪类改写为内部属性选择器，
 // 供 JS 的 matches/closest 等选择器 API 与样式计算保持一致。
 func RewriteDynamicPseudo(sel string) string { return dynamicPseudoAttrs.Replace(sel) }
@@ -363,6 +373,7 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 	style.FontFamily = inherited.FontFamily
 	style.FontFamilyRaw = inherited.FontFamilyRaw
 	style.LineHeight = inherited.LineHeight
+	style.LineHeightIsNormal = inherited.LineHeightIsNormal
 	style.TextAlign = inherited.TextAlign
 	style.TextDecoration = inherited.TextDecoration
 	style.WhiteSpace = inherited.WhiteSpace
@@ -514,6 +525,19 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 
 	if len(scrollbarRules) > 0 {
 		applyScrollbarPseudoStyles(&style, scrollbarRules, importantScrollbar, vars, props, vw, vh)
+	}
+	// line-height: normal 按元素自身字体度量解析为倍数（继承时保留 normal 关键字，
+	// 因此子元素字号/字体族变化时能重新计算，与 Chrome 一致）。
+	if style.LineHeightIsNormal && lineHeightProvider != nil && style.FontSize > 0 {
+		// 与 render.normalizeFamily 一致：取逗号分隔的首个族名，去引号并小写。
+		fam := style.FontFamilyRaw
+		if idx := strings.IndexByte(fam, ','); idx >= 0 {
+			fam = fam[:idx]
+		}
+		fam = strings.ToLower(strings.Trim(strings.TrimSpace(fam), `"'`))
+		if lh := lineHeightProvider(fam, style.FontSize, style.FontWeight, style.FontStyle == "italic"); lh > 0 {
+			style.LineHeight = lh / style.FontSize
+		}
 	}
 	style.CustomProps = cloneVars(vars)
 	out[n] = style

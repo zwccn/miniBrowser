@@ -183,12 +183,12 @@ func systemFontDirs(goos string) []string {
 	}
 }
 
-// resolveSystemFont 按字体族与字形查找并加载系统字体文件。
-// 找不到或解析失败返回 nil，交由 FontBook 回退内嵌 gofont。
-func resolveSystemFont(family string, bold, italic bool) *text.FontSource {
+// resolveSystemFontPath 按字体族与字形查找系统字体文件路径，找不到返回空串。
+// 与 resolveSystemFont 共用候选表，供行高指标（hhea）读取复用。
+func resolveSystemFontPath(family string, bold, italic bool) string {
 	spec, ok := systemFontSpecs[family]
 	if !ok {
-		return nil
+		return ""
 	}
 	names := spec.forOS(runtime.GOOS)
 	idx := 0
@@ -203,18 +203,28 @@ func resolveSystemFont(family string, bold, italic bool) *text.FontSource {
 		name = names[0]
 	}
 	if name == "" {
-		return nil
+		return ""
 	}
 	for _, dir := range systemFontDirs(runtime.GOOS) {
 		p := filepath.Join(dir, name)
 		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		src, err := text.NewFontSourceFromFile(p)
-		if err == nil {
-			return src
+		if err == nil && !info.IsDir() {
+			return p
 		}
 	}
-	return nil
+	return ""
+}
+
+// resolveSystemFont 按字体族与字形查找并加载系统字体文件。
+// 找不到或解析失败返回 nil，交由 FontBook 回退内嵌 gofont。
+func resolveSystemFont(family string, bold, italic bool) *text.FontSource {
+	p := resolveSystemFontPath(family, bold, italic)
+	if p == "" {
+		return nil
+	}
+	src, err := text.NewFontSourceFromFile(p)
+	if err != nil {
+		return nil
+	}
+	return src
 }
