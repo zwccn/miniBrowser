@@ -501,7 +501,12 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 			laidOut = append(laidOut, c)
 			continue
 		}
-		fc.prevBottomMargin = 0
+		// 元素间的纯空白文本节点（如缩进/换行）不产生行盒，也不应打断
+		// 相邻块级兄弟的垂直 margin 折叠；否则 h1 与 h2 之间会被清零成
+		// margin-bottom + margin-top 相加，而非 CSS 规范的 max 折叠。
+		if !(c.Node != nil && c.Node.Type == dom.TextNode && strings.TrimSpace(c.Text) == "") {
+			fc.prevBottomMargin = 0
+		}
 		switch {
 		case c.Node != nil && c.Node.Type == dom.TextNode:
 			laidOut = append(laidOut, s.layoutTextInline(c, fc)...)

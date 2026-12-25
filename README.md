@@ -143,6 +143,18 @@ CGO_ENABLED=0 go test -v ./...                      # 全量单元测试（含 d
 CGO_ENABLED=0 go test -run '^$' -bench Benchmark .  # 管线各阶段 + 增量管线性能基准
 ```
 
+### Chrome 一致性测试页（testPage/）
+
+`testPage/` 下提供从基本文字到 HTML 基本标签、行内样式、字体的递进测试页（`01_text.html` / `02_tags.html` / `03_inline_style.html` / `04_fonts.html`），配套一键对比脚本与工具：
+
+```bash
+bash testPage/run_compare.sh [宽度] [高度]   # 默认 800x600，生成 gobrowser 与 Chrome 离屏 PNG 并输出 MAE/垂直偏移
+go run testPage/compare.go <go.png> <chrome.png>     # 单页像素 MAE 与 ink 行互相关偏移
+go run testPage/inspect.go <html>                    # 打印布局盒几何（Y/高度/margin）
+```
+
+以本机 Chrome 109 headless 为基准（800×600）：基本文字、字体族/字号/字重、颜色、加粗/斜体、对齐、边框、背景、列表符号、链接均一致；发现并修复了相邻块级垂直 margin 折叠被元素间纯空白文本节点打断的问题（`internal/layout/layout.go`，`TestAdjacentBlockMarginCollapseAcrossWhitespace` 锁定）。修复后 `02_tags` MAE 11.55→7.27、垂直偏移 −116→−5px，`03_inline_style` 10.78→6.24、偏移 −34→−3px，`zwc.cn` / `sammikao.com` 回归无退化。字体层面：拉丁字形用内嵌 gofont（Go Regular/Bold/Italic/Mono），不区分 Arial/Times New Roman 等系统字体族的字形（仅 `@font-face` 显式注册的自定义字体生效），中文回退系统 CJK 字体（msyh.ttc），默认行高 1.2（Chrome `normal` 依字体约 1.15~1.2，长文逐行累积有约 2px/行偏差）。
+
 ### 黄金图回归
 
 7 个代表性 demo 的离屏渲染结果与 `testdata/golden/*.png` 基线逐像素比对（允许单通道 ≤2、差异像素 ≤0.05% 的抗锯齿容差），默认跳过以免拖慢常规测试：
