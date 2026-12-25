@@ -31,6 +31,7 @@ type FontBook struct {
 	sources map[fontKey]*text.FontSource
 	cjk     map[bool]*text.FontSource
 	custom  map[string]*text.FontSource // @font-face 自定义字体：family|weightClass|italic
+	system  map[string]*text.FontSource // 探测到的系统字体：family|bold|italic（nil 表示无匹配，避免重复 stat）
 	mu      sync.Mutex
 	faces   map[faceKey]text.Face
 
@@ -53,6 +54,7 @@ type measureKey struct {
 	size               float64
 	weight             int
 	italic, mono       bool
+	family             string
 }
 
 const measureCacheCap = 8192
@@ -70,6 +72,7 @@ func NewFontBookWithCJK(cjkPath string) (*FontBook, error) {
 		sources: make(map[fontKey]*text.FontSource),
 		cjk:     loadCJKSources(cjkPath),
 		custom:  make(map[string]*text.FontSource),
+		system:  make(map[string]*text.FontSource),
 		faces:   make(map[faceKey]text.Face),
 		measure: make(map[measureKey][2]float64),
 	}
@@ -121,22 +124,47 @@ func (fb *FontBook) FaceStyledFamily(size float64, bold, italic, mono bool, fami
 	if size < 1 {
 		size = 1
 	}
-	src := fb.customFace(family, bold, italic)
-	if src == nil {
-		src = fb.sources[fontKey{bold, italic, mono}]
-	}
-	if src == nil {
-		src = fb.sources[fontKey{false, false, false}]
-	}
+	src := fb.selectSource(family, bold, italic, mono)
 	f := src.Face(size)
 	if cjkSrc := fb.cjk[bold]; cjkSrc != nil {
-		// 字形回退链：拉丁字符优先用内嵌 gofont，缺失字形（如汉字）由系统 CJK 字体补全。
+		// 字形回退链：主字体（系统/自定义/内嵌 gofont）优先，缺失字形（如汉字）由系统 CJK 字体补全。
 		if mf, err := text.NewMultiFace(f, cjkSrc.Face(size)); err == nil {
 			f = mf
 		}
 	}
 	fb.faces[k] = f
 	return f
+}
+
+// selectSource 按 CSS 字体族优先级选择字体源：
+// @font-face 自定义 > 系统字体族探测 > 内嵌 gofont 对应字形 > 内嵌 gofont 常规。
+// 调用方须持有 fb.mu。
+func (fb *FontBook) selectSource(family string, bold, italic, mono bool) *text.FontSource {
+	if src := fb.customFace(family, bold, italic); src != nil {
+		return src
+	}
+	if src := fb.systemFace(family, bold, italic); src != nil {
+		return src
+	}
+	if src := fb.sources[fontKey{bold, italic, mono}]; src != nil {
+		return src
+	}
+	return fb.sources[fontKey{false, false, false}]
+}
+
+// systemFace 返回按 font-family 探测并缓存的系统字体源（nil 表示无匹配）。
+// 调用方须持有 fb.mu。
+func (fb *FontBook) systemFace(family string, bold, italic bool) *text.FontSource {
+	if family == "" {
+		return nil
+	}
+	key := family + "|" + map[bool]string{true: "b", false: "n"}[bold] + map[bool]string{true: "i", false: "n"}[italic]
+	if src, ok := fb.system[key]; ok {
+		return src
+	}
+	src := resolveSystemFont(family, bold, italic)
+	fb.system[key] = src
+	return src
 }
 
 // FacePlain 返回不带 CJK 回退链（MultiFace）的单一字体 Face。
@@ -149,14 +177,7 @@ func (fb *FontBook) FacePlain(size float64, bold, italic, mono bool, family stri
 	if size < 1 {
 		size = 1
 	}
-	src := fb.customFace(family, bold, italic)
-	if src == nil {
-		src = fb.sources[fontKey{bold, italic, mono}]
-	}
-	if src == nil {
-		src = fb.sources[fontKey{false, false, false}]
-	}
-	return src.Face(size)
+	return fb.selectSource(family, bold, italic, mono).Face(size)
 }
 
 // RegisterFontFace 注册一条 @font-face 字体字节数据（TTF/OTF/TTC）。
@@ -254,7 +275,14 @@ func (fb *FontBook) Close() {
 			closed[src] = true
 		}
 	}
+	for _, src := range fb.system {
+		if src != nil && !closed[src] {
+			_ = src.Close()
+			closed[src] = true
+		}
+	}
 	fb.custom = nil
+	fb.system = nil
 	fb.sources = nil
 	fb.cjk = nil
 	fb.faces = nil
@@ -267,14 +295,21 @@ func (fb *FontBook) MeasureText(s string, fontSize float64, fontWeight int) (flo
 
 // MeasureTextStyled 实现 layout.StyledMeasurer，带结果缓存。
 func (fb *FontBook) MeasureTextStyled(s string, fontSize float64, fontWeight int, italic, mono bool) (float64, float64) {
-	k := measureKey{s: s, size: fontSize, weight: fontWeight, italic: italic, mono: mono}
+	return fb.MeasureTextFamily(s, fontSize, fontWeight, italic, mono, "")
+}
+
+// MeasureTextFamily 实现 layout.FamilyStyledMeasurer，按 font-family 列表度量，
+// 选用与绘制一致的字体（family 取逗号分隔的首个族名，与 normalizeFamily 一致）。
+func (fb *FontBook) MeasureTextFamily(s string, fontSize float64, fontWeight int, italic, mono bool, family string) (float64, float64) {
+	fam := normalizeFamily(family)
+	k := measureKey{s: s, size: fontSize, weight: fontWeight, italic: italic, mono: mono, family: fam}
 	fb.measureMu.Lock()
 	if v, ok := fb.measure[k]; ok {
 		fb.measureMu.Unlock()
 		return v[0], v[1]
 	}
 	fb.measureMu.Unlock()
-	face := fb.FaceStyled(fontSize, fontWeight >= 600, italic, mono)
+	face := fb.FaceStyledFamily(fontSize, fontWeight >= 600, italic, mono, family)
 	w, h := text.Measure(s, face)
 	if h <= 0 {
 		h = fontSize * 1.2

@@ -153,7 +153,7 @@ go run testPage/compare.go <go.png> <chrome.png>     # 单页像素 MAE 与 ink 
 go run testPage/inspect.go <html>                    # 打印布局盒几何（Y/高度/margin）
 ```
 
-以本机 Chrome 109 headless 为基准（800×600）：基本文字、字体族/字号/字重、颜色、加粗/斜体、对齐、边框、背景、列表符号、链接均一致；发现并修复了相邻块级垂直 margin 折叠被元素间纯空白文本节点打断的问题（`internal/layout/layout.go`，`TestAdjacentBlockMarginCollapseAcrossWhitespace` 锁定）。修复后 `02_tags` MAE 11.55→7.27、垂直偏移 −116→−5px，`03_inline_style` 10.78→6.24、偏移 −34→−3px，`zwc.cn` / `sammikao.com` 回归无退化。字体层面：拉丁字形用内嵌 gofont（Go Regular/Bold/Italic/Mono），不区分 Arial/Times New Roman 等系统字体族的字形（仅 `@font-face` 显式注册的自定义字体生效），中文回退系统 CJK 字体（msyh.ttc），默认行高 1.2（Chrome `normal` 依字体约 1.15~1.2，长文逐行累积有约 2px/行偏差）。
+以本机 Chrome 109 headless 为基准（800×600）：基本文字、字体族/字号/字重、颜色、加粗/斜体、对齐、边框、背景、列表符号、链接均一致；发现并修复了相邻块级垂直 margin 折叠被元素间纯空白文本节点打断的问题（`internal/layout/layout.go`，`TestAdjacentBlockMarginCollapseAcrossWhitespace` 锁定）。修复后 `02_tags` MAE 11.55→7.27、垂直偏移 −116→−5px，`03_inline_style` 10.78→6.24、偏移 −34→−3px，`zwc.cn` / `sammikao.com` 回归无退化。字体层面：`internal/render/font_system.go` 提供跨平台系统字体族候选探测（零 CGO、纯 Go 解析 TTF/OTF/TTC，按 `GOOS` 分 Windows/macOS/Linux 候选目录，仅运行时探测系统已安装字体、不打包），`FontBook` 按「`@font-face` 自定义 > 系统字体族 > 内嵌 gofont 兜底」优先级选源，并新增 `layout.FamilyStyledMeasurer` 让布局度量与绘制选用同一字体族（否则系统字体下换行宽度不符）；已覆盖通用族 `sans-serif`/`serif`/`monospace` 与 Arial/Times New Roman/Georgia/Consolas/微软雅黑/宋体/黑体/等线等常见中西文字体，探测失败一律回退内嵌 gofont，中文缺失字形由系统 CJK 回退链补全。字体族差异收敛在探测层，主链路无平台分支，追求「每个平台贴近该平台 Chrome」而非跨平台像素级一致。残留差异：默认行高 1.2 vs Chrome `normal`（依字体约 1.15~1.2，大字号逐行累积偏差）、woff2/OTTO-CFF 子集字体无法由 gg 解析。
 
 ### 黄金图回归
 

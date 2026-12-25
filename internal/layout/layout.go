@@ -25,6 +25,12 @@ type StyledMeasurer interface {
 	MeasureTextStyled(s string, fontSize float64, fontWeight int, italic, mono bool) (w, h float64)
 }
 
+// FamilyStyledMeasurer 是可选接口，在 StyledMeasurer 基础上额外传入 font-family
+// 列表，使布局度量与绘制选用同一字体族（否则系统字体下换行宽度会与绘制不符）。
+type FamilyStyledMeasurer interface {
+	MeasureTextFamily(s string, fontSize float64, fontWeight int, italic, mono bool, family string) (w, h float64)
+}
+
 // ImageProvider 是可选接口，为 <img> 提供图片与固有尺寸。
 type ImageProvider interface {
 	LoadImage(src string) (img image.Image, w, h float64, ok bool)
@@ -1077,7 +1083,9 @@ func (e *Engine) inlineSize(b *Box) (float64, float64) {
 
 func (e *Engine) measure(s string, st css.ComputedStyle) (float64, float64) {
 	var w, h float64
-	if sm, ok := e.Measurer.(StyledMeasurer); ok {
+	if fm, ok := e.Measurer.(FamilyStyledMeasurer); ok {
+		w, h = fm.MeasureTextFamily(s, st.FontSize, st.FontWeight, st.FontStyle == "italic", st.FontFamily == "monospace", st.FontFamilyRaw)
+	} else if sm, ok := e.Measurer.(StyledMeasurer); ok {
 		w, h = sm.MeasureTextStyled(s, st.FontSize, st.FontWeight, st.FontStyle == "italic", st.FontFamily == "monospace")
 	} else if e.Measurer == nil {
 		w, h = float64(len(s))*st.FontSize*0.5, st.FontSize*st.LineHeight
