@@ -242,3 +242,29 @@ func BenchmarkRoundRectCached(b *testing.B) {
 		drawRoundRectCached(dst, 117, 415, 57, 21, 4, col, nil, cmd)
 	}
 }
+
+// BenchmarkBorderStrokeRound 测量 gg 圆角描边光栅化耗时（优化前路径）。
+func BenchmarkBorderStrokeRound(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	cmd := paint.Command{Kind: paint.CmdBorder,
+		Rect: paint.Rect{X: 118, Y: 415, W: 56, H: 20}, Radius: 4, LineWidth: 1,
+		Color: css.Color{R: 0.8, G: 0.2, B: 0.1, A: 1}}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		drawBorder(cc, cmd)
+	}
+}
+
+// BenchmarkBorderCached 测量描边 coverage 缓存命中后的着色合成耗时。
+func BenchmarkBorderCached(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	dst := cc.ResizeTarget().ImageView()
+	cmd := paint.Command{Kind: paint.CmdBorder,
+		Rect: paint.Rect{X: 118, Y: 415, W: 56, H: 20}, Radius: 4, LineWidth: 1,
+		Color: css.Color{R: 0.8, G: 0.2, B: 0.1, A: 1}}
+	ClearBorderCache()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		drawBorderCached(dst, cmd)
+	}
+}

@@ -680,6 +680,11 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 				if prof != nil {
 					label = "Border/fast"
 				}
+			} else if drawBorderCached(dst, cmd) {
+				cc.ResizeTarget().NotifyPixelsChanged()
+				if prof != nil {
+					label = "Border/cache"
+				}
 			} else {
 				drawBorder(cc, cmd)
 			}
