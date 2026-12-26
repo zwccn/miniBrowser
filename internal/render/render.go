@@ -15,6 +15,7 @@ import (
 	"github.com/gogpu/gg/text"
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gpucontext"
+	"gobrowser/internal/css"
 	"gobrowser/internal/paint"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
@@ -555,13 +556,21 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			// 祖先矩形裁剪通过 fillSolidRectClipped 相交生效，不再要求 clip 完全覆盖
 			// 或矩形达到 200x200，使超视口背景与宽而矮的色条同样走快路径。
 			if dst != nil && cmd.Radius == 0 && !cmd.HasTransform &&
-				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Opacity > 0 &&
+				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Color.A > 0 &&
 				cmd.Rect.W > 0 && cmd.Rect.H > 0 {
+				// Color.A 已含 opacity（withOpacity），与慢路径 cc.SetRGBA(...cmd.Color.A)
+				// 等价；不再乘 cmd.Opacity，避免半透明矩形双重乘及 Opacity=0 工具栏命令被挡。
 				fillSolidRectClipped(dst, cmd.Rect, cmd.Clip,
-					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: cmd.Color.A}, cmd.Opacity)
+					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: cmd.Color.A}, 1)
 				cc.ResizeTarget().NotifyPixelsChanged()
 				if prof != nil {
 					label = "Rect/fast"
+				}
+			} else if cmd.Radius > 0 && drawRoundRectCached(dst, cmd.Rect.X, cmd.Rect.Y,
+				cmd.Rect.W, cmd.Rect.H, cmd.Radius, cmd.Color, cmd.Clip, cmd) {
+				cc.ResizeTarget().NotifyPixelsChanged()
+				if prof != nil {
+					label = "Rect/roundFast"
 				}
 			} else {
 				if cmd.Radius > 0 {
@@ -664,7 +673,7 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			// 轴对齐单色 1px 实线边框走 Pix 直访，绕过 gg 的 Stroke 多边形光栅化；
 			// 祖先矩形裁剪通过 fillSolidBorderClipped 相交生效。
 			if dst != nil && solidBorderShape(cmd) && !cmd.HasTransform &&
-				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Opacity > 0 {
+				cmd.BlendMode == "" && cmd.Filter == "" {
 				fillSolidBorderClipped(dst, cmd.Rect, cmd.Clip,
 					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: clampAlpha(cmd.Color.A)}, 1)
 				cc.ResizeTarget().NotifyPixelsChanged()
@@ -726,9 +735,15 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			if !cmd.HasScrollbarTrackColor && trackRadius == 0 {
 				trackRadius = 3
 			}
-			cc.SetRGBA(trackR, trackG, trackB, trackA*cmd.Opacity)
-			cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, trackRadius)
-			_ = cc.Fill()
+			trackCol := css.Color{R: trackR, G: trackG, B: trackB, A: trackA * cmd.Opacity}
+			if !drawRoundRectCached(dst, cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H,
+				trackRadius, trackCol, cmd.Clip, cmd) {
+				cc.SetRGBA(trackR, trackG, trackB, trackA*cmd.Opacity)
+				cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, trackRadius)
+				_ = cc.Fill()
+			} else {
+				cc.ResizeTarget().NotifyPixelsChanged()
+			}
 			if cmd.ThumbLen > 0 {
 				thumbR, thumbG, thumbB, thumbA := 0.35, 0.35, 0.35, 0.55
 				if cmd.HasScrollbarThumbColor {
@@ -739,13 +754,20 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 				if !cmd.HasScrollbarThumbColor && thumbRadius == 0 {
 					thumbRadius = 3
 				}
-				cc.SetRGBA(thumbR, thumbG, thumbB, thumbA*cmd.Opacity)
+				thumbCol := css.Color{R: thumbR, G: thumbG, B: thumbB, A: thumbA * cmd.Opacity}
+				var tx, ty, tw, th float64
 				if cmd.Vertical {
-					cc.DrawRoundedRectangle(cmd.Rect.X+1.5, cmd.Rect.Y+cmd.ThumbPos, cmd.Rect.W-3, cmd.ThumbLen, thumbRadius)
+					tx, ty, tw, th = cmd.Rect.X+1.5, cmd.Rect.Y+cmd.ThumbPos, cmd.Rect.W-3, cmd.ThumbLen
 				} else {
-					cc.DrawRoundedRectangle(cmd.Rect.X+cmd.ThumbPos, cmd.Rect.Y+1.5, cmd.ThumbLen, cmd.Rect.H-3, thumbRadius)
+					tx, ty, tw, th = cmd.Rect.X+cmd.ThumbPos, cmd.Rect.Y+1.5, cmd.ThumbLen, cmd.Rect.H-3
 				}
-				_ = cc.Fill()
+				if !drawRoundRectCached(dst, tx, ty, tw, th, thumbRadius, thumbCol, cmd.Clip, cmd) {
+					cc.SetRGBA(thumbR, thumbG, thumbB, thumbA*cmd.Opacity)
+					cc.DrawRoundedRectangle(tx, ty, tw, th, thumbRadius)
+					_ = cc.Fill()
+				} else {
+					cc.ResizeTarget().NotifyPixelsChanged()
+				}
 			}
 		}
 		if cmd.Clip != nil {

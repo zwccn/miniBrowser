@@ -218,3 +218,27 @@ func BenchmarkSolidBorderFast(b *testing.B) {
 		fillSolidBorderClipped(dst, cmd.Rect, cmd.Clip, col, 1)
 	}
 }
+
+// BenchmarkRoundRectRasterize 测量 gg.DrawRoundedRectangle+Fill 冷光栅化小按钮的耗时。
+func BenchmarkRoundRectRasterize(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	cc.SetRGBA(0.2, 0.5, 0.8, 1)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		cc.DrawRoundedRectangle(117, 415, 57, 21, 4)
+		_ = cc.Fill()
+	}
+}
+
+// BenchmarkRoundRectCached 测量圆角 coverage 缓存命中后的着色合成耗时（含首次冷光栅化）。
+func BenchmarkRoundRectCached(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	dst := cc.ResizeTarget().ImageView()
+	col := css.Color{R: 0.2, G: 0.5, B: 0.8, A: 1}
+	cmd := paint.Command{Kind: paint.CmdRect, Opacity: 1}
+	ClearRoundRectCache()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		drawRoundRectCached(dst, 117, 415, 57, 21, 4, col, nil, cmd)
+	}
+}
