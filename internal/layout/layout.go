@@ -111,10 +111,15 @@ type BorderEdge struct {
 }
 
 // Engine 持有布局依赖。
+// FontBaselineProvider 返回给定字体样式、字号的 hhea ascent 与 descent（像素），
+// 供 inline-block 行内基线对齐使用；nil 时回退 0.85/0.2 倍字号近似。
+type FontBaselineProvider func(family string, size float64, weight int, italic bool) (ascent, descent float64)
+
 type Engine struct {
 	Measurer     Measurer
 	Images       ImageProvider
 	PseudoStyles map[*dom.Node]css.PseudoStyles
+	Baseline     FontBaselineProvider
 }
 
 // layoutSession 保存单次 Layout 的会话状态，避免把可变状态放在 Engine 上。
@@ -262,21 +267,32 @@ func (s *layoutSession) buildBox(n *dom.Node, styles map[*dom.Node]css.ComputedS
 
 // flowCtx 是块级流与行内流共用的布局游标。
 type flowCtx struct {
-	x, y       float64 // 当前内容区起点（绝对坐标）
-	contentW   float64 // 父内容盒宽度
-	inlineX    float64 // 当前行内游标 x
-	inlineY    float64 // 当前行内基线 y
-	inlineMaxH float64 // 当前行最大高度
-	lineBoxes  []*Box  // 当前行已定位的原子盒（文本或 inline-block）
-	wrappers   []*Box  // 当前行的行内包装盒（用于对齐后重算包围盒）
-	viewportH  float64
-	ctx        css.ResolveCtx
-	align      string // text-align
-	floats     *floatContext
+	x, y           float64            // 当前内容区起点（绝对坐标）
+	contentW       float64            // 父内容盒宽度
+	inlineX        float64            // 当前行内游标 x
+	inlineY        float64            // 当前行内基线 y
+	inlineMaxH     float64            // 当前行最大高度
+	lineBoxes      []*Box             // 当前行已定位的原子盒（文本或 inline-block）
+	wrappers       []*Box             // 当前行的行内包装盒（用于对齐后重算包围盒）
+	baselineIt     []lineBaselineItem // 行内含 inline-block 时的基线对齐项
+	hasInlineBlock bool               // 当前行是否含 inline-block（决定是否启用基线对齐）
+	viewportH      float64
+	ctx            css.ResolveCtx
+	align          string // text-align
+	floats         *floatContext
 
 	prevBottomMargin float64 // 上一个块级子节点的下外边距（用于折叠）
 	canCollapse      bool    // 当前容器是否允许与相邻子节点折叠
 	indentDone       bool    // 当前行是否已应用 text-indent
+}
+
+// lineBaselineItem 记录行内一个原子盒的基线信息，供 flushInline 做 CSS 基线对齐。
+type lineBaselineItem struct {
+	box              *Box
+	baselineFromTop  float64 // 基线相对行盒顶 fc.y 的距离（未平移前）
+	offsetFromBoxTop float64 // 盒顶（margin box 顶）到基线的距离
+	descent          float64 // 盒底到基线的距离
+	va               string  // vertical-align
 }
 
 // lineBounds 返回当前行在浮动避让后的可用左右边界（绝对坐标）。
@@ -670,22 +686,22 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 		if lg.Node != nil && lg.Node.Tag == "legend" {
 			lgBorderTop := lg.Rect.Y - lg.Padding.Top - lg.BorderWidth
 			fieldsetBorderTop := b.Rect.Y - b.Padding.Top - b.BorderWidth
-			s.shiftBoxTree(lg, fieldsetBorderTop-lgBorderTop)
+			shiftBoxTree(lg, fieldsetBorderTop-lgBorderTop)
 			tw, _ := s.measure(lg.Node.TextContent(), lg.Style)
 			lg.Rect.W = tw + lg.Padding.Left + lg.Padding.Right + lg.BorderWidth*2
 		}
 	}
 }
 
-// shiftBoxTree 递归平移盒及其后代（用于 fieldset legend 视觉上移，不改变内容流）。
-func (s *layoutSession) shiftBoxTree(b *Box, dy float64) {
+// shiftBoxTree 递归平移盒及其后代（用于 fieldset legend 视觉上移与行内基线对齐，不改变内容流）。
+func shiftBoxTree(b *Box, dy float64) {
 	if b == nil || dy == 0 {
 		return
 	}
 	b.Rect.Y += dy
 	b.MarkerY += dy
 	for _, c := range b.Children {
-		s.shiftBoxTree(c, dy)
+		shiftBoxTree(c, dy)
 	}
 }
 
@@ -847,6 +863,55 @@ func (s *layoutSession) layoutInlineBlock(b *Box, fc *flowCtx) {
 	if h := b.totalHeight(); h > fc.inlineMaxH {
 		fc.inlineMaxH = h
 	}
+	fc.hasInlineBlock = true
+	off := s.inlineBlockBaselineOffset(b, fc.ctx)
+	fc.baselineIt = append(fc.baselineIt, lineBaselineItem{
+		box:              b,
+		baselineFromTop:  off,
+		offsetFromBoxTop: off,
+		descent:          b.totalHeight() - off,
+		va:               b.Style.VerticalAlign,
+	})
+}
+
+// inlineBlockBaselineOffset 返回 inline-block 盒从 margin box 顶到其基线的距离。
+// 依据 Chrome 109 实测：单行文本控件（label/input/select/button）的基线为
+// 内部文本基线；textarea/checkbox/radio 为 margin box 底边（Chrome 将其视为
+// 替换型控件，基线取底边）。
+func (s *layoutSession) inlineBlockBaselineOffset(b *Box, ctx css.ResolveCtx) float64 {
+	h := b.totalHeight()
+	switch b.Control {
+	case ControlTextarea, ControlCheckbox, ControlRadio:
+		// 基线取 border-box 底边（不含下外边距）。
+		return h - b.Margin.Bottom
+	}
+	size := b.Style.FontSize
+	if size <= 0 {
+		size = ctx.FontSize
+	}
+	if size <= 0 {
+		size = 16
+	}
+	ascent, descent := 0.85*size, 0.2*size
+	if s.Engine != nil && s.Engine.Baseline != nil {
+		ascent, descent = s.Engine.Baseline(b.Style.FontFamilyRaw, size, b.Style.FontWeight, b.Style.FontStyle == "italic")
+	}
+	// 内部单行文本基线：border + padding + 垂直居中的文本行盒 + (ascent-descent)/2
+	// 等价于 border + padding + contentH/2 + (ascent-descent)/2。
+	return b.Margin.Top + b.BorderWidth + b.Padding.Top + b.Rect.H/2 + (ascent-descent)/2
+}
+
+// textBaselineOffset 返回文本片段盒从盒顶到基线的距离，与渲染层 textBaselineY 一致。
+func (s *layoutSession) textBaselineOffset(st css.ComputedStyle, ggH float64) float64 {
+	size := st.FontSize
+	if size <= 0 {
+		size = 16
+	}
+	ascent, descent := 0.85*size, 0.2*size
+	if s.Engine != nil && s.Engine.Baseline != nil {
+		ascent, descent = s.Engine.Baseline(st.FontFamilyRaw, size, st.FontWeight, st.FontStyle == "italic")
+	}
+	return ascent + (ggH-ascent-descent)/2
 }
 
 // layoutTextInline 把文本按可用宽度断行并放入行内流，返回本节点生成的文本盒列表。
@@ -1018,6 +1083,14 @@ func (s *layoutSession) placeTextPiece(tb *Box, text string, fc *flowCtx, lineH 
 	piece.Rect = Rect{X: fc.inlineX, Y: y, W: w, H: h}
 	fc.inlineX += w
 	fc.lineBoxes = append(fc.lineBoxes, piece)
+	bo := s.textBaselineOffset(tb.Style, h)
+	fc.baselineIt = append(fc.baselineIt, lineBaselineItem{
+		box:              piece,
+		baselineFromTop:  (lineH-h)/2 + bo,
+		offsetFromBoxTop: bo,
+		descent:          h - bo,
+		va:               tb.Style.VerticalAlign,
+	})
 	// 行盒高度由 CSS line-height 决定，而非字形墨迹高度 h（否则 line-height:1.9 失效）。
 	if lineH > fc.inlineMaxH {
 		fc.inlineMaxH = lineH
@@ -1119,12 +1192,55 @@ func flushInline(fc *flowCtx) {
 			}
 		}
 	}
+	// 行内含 inline-block 时按 CSS 基线对齐（vertical-align: baseline 默认）：
+	// 行盒基线 = 行盒顶 + max(各原子盒的 ascent)，各盒按自身基线偏移平移到基线上。
+	// 纯文本行保持原有 half-leading 逻辑，避免影响已收敛的普通文本行高。
+	if fc.hasInlineBlock && len(fc.baselineIt) > 0 {
+		maxAscent, maxDescent := 0.0, 0.0
+		for _, it := range fc.baselineIt {
+			if it.va == "baseline" || it.va == "" || it.va == "sub" || it.va == "super" {
+				if it.baselineFromTop > maxAscent {
+					maxAscent = it.baselineFromTop
+				}
+				if it.descent > maxDescent {
+					maxDescent = it.descent
+				}
+			}
+		}
+		lineH := maxAscent + maxDescent
+		baseline := fc.y + maxAscent
+		for _, it := range fc.baselineIt {
+			var top float64
+			boxH := it.offsetFromBoxTop + it.descent
+			switch it.va {
+			case "top":
+				top = fc.y
+			case "bottom":
+				top = fc.y + lineH - boxH
+			case "middle":
+				top = fc.y + (lineH-boxH)/2
+			case "sub":
+				top = baseline - it.offsetFromBoxTop + fc.ctx.FontSize*0.35
+			case "super":
+				top = baseline - it.offsetFromBoxTop - fc.ctx.FontSize*0.35
+			default:
+				top = baseline - it.offsetFromBoxTop
+			}
+			curTop := it.box.Rect.Y - it.box.Padding.Top - it.box.BorderWidth - it.box.Margin.Top
+			shiftBoxTree(it.box, top-curTop)
+		}
+		if lineH > fc.inlineMaxH {
+			fc.inlineMaxH = lineH
+		}
+	}
 	// 重算行内包装盒的包围矩形
 	for _, w := range fc.wrappers {
 		updateInlineRect(w)
 	}
 	fc.lineBoxes = nil
 	fc.wrappers = nil
+	fc.baselineIt = nil
+	fc.hasInlineBlock = false
 	fc.indentDone = false
 	if fc.inlineMaxH > 0 {
 		fc.y += fc.inlineMaxH

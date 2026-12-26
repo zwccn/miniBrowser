@@ -157,6 +157,21 @@ func (fb *FontBook) NormalLineHeight(family string, size float64, weight int, it
 	return 1.2 * size
 }
 
+// FontAscentDescent 返回给定字体样式、字号的 hhea ascent 与 descent（像素），
+// 供布局层做行内基线对齐（CSS inline-block baseline）。无 hhea 度量时回退
+// 0.85 / 0.2 倍字号的近似值。
+func (fb *FontBook) FontAscentDescent(family string, size float64, weight int, italic bool) (float64, float64) {
+	if size <= 0 {
+		size = 16
+	}
+	p := verticalMetricsPath(family, weight >= 600, italic)
+	if m := hheaMetrics(p); m.valid {
+		scale := size / float64(m.upem)
+		return float64(m.ascent) * scale, -float64(m.descent) * scale
+	}
+	return 0.85 * size, 0.2 * size
+}
+
 // BaselineOffset 返回从文本片段盒顶端到基线的距离，对齐 Chrome 的行内盒基线。
 //
 // Chrome 行盒基线 = halfLeading + ascent，其中

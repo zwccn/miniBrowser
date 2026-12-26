@@ -29,6 +29,7 @@ type incrementalPipeline struct {
 	baseRef  string
 	Measurer layout.Measurer
 	Images   layout.ImageProvider
+	Baseline layout.FontBaselineProvider
 
 	cssEngine  *css.Engine
 	styleSig   string
@@ -108,7 +109,7 @@ func (p *incrementalPipeline) Frame(w, h int, env css.MediaEnv,
 		inv = nil
 	}
 
-	lay := &layout.Engine{Measurer: p.Measurer, Images: p.Images, PseudoStyles: pseudos}
+	lay := &layout.Engine{Measurer: p.Measurer, Images: p.Images, PseudoStyles: pseudos, Baseline: p.Baseline}
 	var box *layout.Box
 	if mode == "style-delta" {
 		la := layout.Analyze(p.prevStyles, styles, p.prevPseudo, pseudos, inv, p.doc.Root)

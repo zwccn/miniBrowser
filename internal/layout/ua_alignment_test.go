@@ -212,3 +212,73 @@ func TestLegendRidesFieldsetBorder(t *testing.T) {
 		t.Errorf("legend 应 shrink-to-fit，got w=%.2f vs fieldset 内容宽 %.2f", lg.Rect.W, fs.Rect.W)
 	}
 }
+
+// TestInlineBlockBaselineAlignment 覆盖行内基线对齐（Chrome 109 实测）：
+// 同一行内 label 与各表单控件按基线对齐，而非按盒顶对齐。
+// textarea 的基线取 border-box 底边，因此 label 会明显下移到 textarea 下部。
+func TestInlineBlockBaselineAlignment(t *testing.T) {
+	eng := &Engine{
+		Measurer: mcMeasurer{},
+		Baseline: func(family string, size float64, weight int, italic bool) (float64, float64) {
+			return 0.905 * size, 0.212 * size // Arial hhea 近似
+		},
+	}
+	src := `<html><head><style>
+		label { display: inline-block; width: 90px; }
+		textarea { font-size: 14px; }
+	</style></head><body>
+		<div><label>Name</label><input type="text" value="Alice"></div>
+		<div><label>Bio</label><textarea rows="2">Hello</textarea></div>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := eng.Layout(doc, styles, 800, 600)
+	rows := []*Box{}
+	var collect func(*Box)
+	collect = func(b *Box) {
+		if b.Node != nil && b.Node.Tag == "div" {
+			rows = append(rows, b)
+		}
+		for _, c := range b.Children {
+			collect(c)
+		}
+	}
+	collect(box)
+	if len(rows) < 2 {
+		t.Fatalf("期望 2 行，got %d", len(rows))
+	}
+	baseline := func(b *Box) float64 {
+		top := b.Rect.Y - b.Padding.Top - b.BorderWidth - b.Margin.Top
+		switch b.Control {
+		case ControlTextarea, ControlCheckbox, ControlRadio:
+			return top + b.totalHeight() - b.Margin.Bottom
+		}
+		ascent, descent := eng.Baseline(b.Style.FontFamilyRaw, b.Style.FontSize, b.Style.FontWeight, false)
+		return top + b.Margin.Top + b.BorderWidth + b.Padding.Top + b.Rect.H/2 + (ascent-descent)/2
+	}
+	// 行 0：label 与 input 基线应对齐。
+	l0, i0 := findByTag(rows[0], "label"), findByTag(rows[0], "input")
+	if l0 == nil || i0 == nil {
+		t.Fatal("未找到行 0 的 label/input")
+	}
+	if d := baseline(l0) - baseline(i0); d < -1 || d > 1 {
+		t.Errorf("label 与 input 应基线对齐，偏移 %.2f", d)
+	}
+	// 行 1：label 基线应等于 textarea 的 border-box 底边（Chrome 实测基线规则）。
+	l1, ta := findByTag(rows[1], "label"), findByTag(rows[1], "textarea")
+	if l1 == nil || ta == nil {
+		t.Fatal("未找到行 1 的 label/textarea")
+	}
+	taBottom := ta.Rect.Y - ta.Padding.Top - ta.BorderWidth + ta.totalHeight() - ta.Margin.Bottom
+	if d := baseline(l1) - taBottom; d < -1.5 || d > 1.5 {
+		t.Errorf("label 基线应对齐 textarea 底边，偏移 %.2f (label=%.2f, bottom=%.2f)", d, baseline(l1), taBottom)
+	}
+	// label 顶边应明显低于 textarea 顶边（区别于旧的顶对齐行为）。
+	taTop := ta.Rect.Y - ta.Padding.Top - ta.BorderWidth
+	if l1.Rect.Y <= taTop+10 {
+		t.Errorf("Bio label 应因基线对齐下移到 textarea 下部，label y=%.2f, textarea top=%.2f", l1.Rect.Y, taTop)
+	}
+}

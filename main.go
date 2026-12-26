@@ -364,7 +364,7 @@ func main() {
 				}
 			}
 		})
-		initBox := (&layout.Engine{Measurer: fonts, Images: assets, PseudoStyles: initPseudos}).Layout(doc, initStyles, float64(winW), float64(winH))
+		initBox := (&layout.Engine{Measurer: fonts, Images: assets, PseudoStyles: initPseudos, Baseline: fonts.FontAscentDescent}).Layout(doc, initStyles, float64(winW), float64(winH))
 		s.disp.Viewport = &vp
 		s.disp.SetBoxTree(initBox)
 		// 播种增量管线：复用已编译样式表与首帧样式/布局缓存。
@@ -374,6 +374,7 @@ func main() {
 			baseRef:    baseRef,
 			Measurer:   fonts,
 			Images:     assets,
+			Baseline:   fonts.FontAscentDescent,
 			cssEngine:  cssEngine,
 			styleSig:   styleSignature(doc),
 			prevStyles: initStyles,
@@ -499,8 +500,8 @@ func main() {
 		cmds := paint.Build(fr.Box, paint.Rect{X: vp.X, Y: vp.Y, W: vp.W, H: vp.H})
 		if pop, ok := cur.disp.SelectPopup(); ok {
 			cmds = append(cmds, paint.Command{
-				Kind: paint.CmdSelectPopup,
-				Rect: paint.Rect{X: pop.Rect.X, Y: pop.Rect.Y, W: pop.Rect.W, H: pop.Rect.H},
+				Kind:          paint.CmdSelectPopup,
+				Rect:          paint.Rect{X: pop.Rect.X, Y: pop.Rect.Y, W: pop.Rect.W, H: pop.Rect.H},
 				SelectOptions: pop.Options, SelectSelected: pop.Selected, SelectItemH: pop.ItemH,
 				SelectScrollOffset: pop.ScrollOffset, SelectTotal: pop.Total,
 			})
