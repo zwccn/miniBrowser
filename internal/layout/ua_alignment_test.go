@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"math"
 	"testing"
 
 	"gobrowser/internal/css"
@@ -280,5 +281,40 @@ func TestInlineBlockBaselineAlignment(t *testing.T) {
 	taTop := ta.Rect.Y - ta.Padding.Top - ta.BorderWidth
 	if l1.Rect.Y <= taTop+10 {
 		t.Errorf("Bio label 应因基线对齐下移到 textarea 下部，label y=%.2f, textarea top=%.2f", l1.Rect.Y, taTop)
+	}
+}
+
+// TestFlexBorderBoxCrossSize 校验 flex 项的显式 border-box 高/宽在交叉轴
+// 不被二次叠加 padding/border：textarea 在 row flex 容器中的 totalHeight
+// 应等于其 CSS border-box 高度（而非高度 + padding + border）。
+func TestFlexBorderBoxCrossSize(t *testing.T) {
+	doc, err := dom.Parse(`<html><body>
+		<div style="display:flex;align-items:center">
+			<textarea style="font-size:13px;padding:5px 8px;border:1px solid #9fb0c8"></textarea>
+		</div>
+	</body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngine(doc).Compute(doc)
+	root := (&Engine{}).Layout(doc, styles, 800, 600)
+	var ta *Box
+	var walk func(*Box)
+	walk = func(b *Box) {
+		if b.Node != nil && b.Node.Tag == "textarea" {
+			ta = b
+		}
+		for _, c := range b.Children {
+			walk(c)
+		}
+	}
+	walk(root)
+	if ta == nil {
+		t.Fatal("未找到 textarea 盒")
+	}
+	// CSS border-box 高度 = 2×(13×1.15) + 10 + 2 = 41.9
+	want := 41.9
+	if got := ta.totalHeight(); math.Abs(got-want) > 0.5 {
+		t.Errorf("flex 中 textarea totalHeight = %.1f, want %.1f（应等于 border-box 高度，不含二次 padding/border）", got, want)
 	}
 }

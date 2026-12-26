@@ -545,12 +545,22 @@ func computeNodeVars(n *dom.Node, inherited ComputedStyle, rules []compiledRule,
 			style.LineHeight = lh / style.FontSize
 		}
 	}
-	// textarea 的 rows 属性决定默认高度（Chrome UA：rows × 行高 + 上下内边距与边框）；
-	// 在作者样式与 normal 行高解析之后计算，作者显式 height 优先。
+	// textarea 的 rows 属性决定默认高度（HTML 标准默认 rows=2；Chrome UA：
+	// rows × 行高 + 上下内边距与边框）。作者显式 height 优先，故仅在 height:auto 时计算。
+	// 注意 padding/border 取作者样式覆盖后的实际值（UA 默认 padding:2px 2px 的 +6 不再适用）。
 	if n.Type == dom.ElementNode && n.Tag == "textarea" && style.Height.IsAuto() {
-		if rows, err := strconv.Atoi(n.AttrValue("rows")); err == nil && rows >= 1 && rows <= 100 {
-			lineH := style.FontSize * 1.15
-			style.Height = Px(float64(rows)*lineH + 6)
+		rows := 2
+		if r, err := strconv.Atoi(n.AttrValue("rows")); err == nil && r >= 1 && r <= 100 {
+			rows = r
+		}
+		lineH := style.FontSize * 1.15
+		contentH := float64(rows) * lineH
+		if style.BoxSizing == "content-box" {
+			style.Height = Px(contentH)
+		} else {
+			padV := style.Padding.Top.Resolve(ctx) + style.Padding.Bottom.Resolve(ctx)
+			borderV := style.BorderSideWidth[0] + style.BorderSideWidth[2]
+			style.Height = Px(contentH + padV + borderV)
 		}
 	}
 	style.CustomProps = cloneVars(vars)

@@ -53,17 +53,17 @@ func (s *layoutSession) layoutFlex(b *Box, contentX, contentY, contentW, viewpor
 				mainDefinite = false
 				mainSize = 0
 			}
-	} else {
-		// 显式高度得到主轴内容高度（百分比按纵轴基准解析）；border-box 需扣除内边距与边框。
-		mainSize = b.Style.Height.ResolveY(c)
-		if b.Style.BoxSizing == "border-box" {
-			mainSize -= b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2
-		}
-		if mainSize < 0 {
-			mainSize = 0
+		} else {
+			// 显式高度得到主轴内容高度（百分比按纵轴基准解析）；border-box 需扣除内边距与边框。
+			mainSize = b.Style.Height.ResolveY(c)
+			if b.Style.BoxSizing == "border-box" {
+				mainSize -= b.Padding.Top + b.Padding.Bottom + b.BorderWidth*2
+			}
+			if mainSize < 0 {
+				mainSize = 0
+			}
 		}
 	}
-		}
 
 	var items []*flexItem
 	var positioned []*Box
@@ -338,7 +338,16 @@ func (s *layoutSession) flexCrossSize(it *flexItem, c css.ResolveCtx, isRow bool
 	st := it.box.Style
 	if isRow {
 		if !st.Height.IsAuto() {
-			return st.Height.ResolveY(c), false
+			h := st.Height.ResolveY(c)
+			// it.cross 是内容尺寸；border-box 的显式高度含 padding/border，需扣除，
+			// 否则作为 forcedH 传入 layoutBoxContent 后会再叠加一次（如 textarea 高 42→54px）。
+			if st.BoxSizing == "border-box" {
+				h -= it.pad.Top + it.pad.Bottom + it.bw*2
+				if h < 0 {
+					h = 0
+				}
+			}
+			return h, false
 		}
 		itemCtx := c
 		measureW := it.main - it.mar.Left - it.mar.Right - it.bw*2 - it.pad.Left - it.pad.Right
@@ -362,7 +371,14 @@ func (s *layoutSession) flexCrossSize(it *flexItem, c css.ResolveCtx, isRow bool
 	itemCtx := c
 	itemCtx.FontSize = st.FontSize // ch/em/ex 相对元素自身字体，而非父容器
 	if !st.Width.IsAuto() {
-		return st.Width.Resolve(itemCtx), false
+		w := st.Width.Resolve(itemCtx)
+		if st.BoxSizing == "border-box" {
+			w -= it.pad.Left + it.pad.Right + it.bw*2
+			if w < 0 {
+				w = 0
+			}
+		}
+		return w, false
 	}
 	w, _ := s.inlineSize(it.box)
 	// column flex 交叉轴（水平）受 max-width 约束（如 max-width:30ch 触发中文换行）。

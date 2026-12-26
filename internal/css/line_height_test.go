@@ -48,3 +48,42 @@ func TestLineHeightNormalInheritance(t *testing.T) {
 		t.Errorf("未指定行高的子元素应继承 normal 关键字并按自身字体解析, 得 normal=%v lh=%.3f", st.LineHeightIsNormal, st.LineHeight)
 	}
 }
+
+// TestTextareaDefaultRowsHeight 校验无 rows 属性的 textarea 按 HTML 标准默认 2 行，
+// 高度按 border-box = rows×行高 + 实际 padding + 边框计算（含作者样式覆盖 padding 的情形）。
+func TestTextareaDefaultRowsHeight(t *testing.T) {
+	doc, err := dom.Parse(`<html><body>
+		<textarea id="def" style="font-size:13px;padding:5px 8px;border:1px solid #9fb0c8"></textarea>
+		<textarea id="r3" rows="3" style="font-size:13px;padding:2px 2px;border:1px solid #767676"></textarea>
+		<textarea id="explicit" style="height:80px"></textarea>
+	</body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := NewEngine(doc).Compute(doc)
+	byID := func(id string) ComputedStyle {
+		for n, st := range styles {
+			if n.AttrValue("id") == id {
+				return st
+			}
+		}
+		t.Fatalf("未找到 #%s", id)
+		return ComputedStyle{}
+	}
+	ctx := ResolveCtx{FontSize: 13, RootFontSize: 16, ViewportW: 800, ViewportH: 600, ContainingW: 800}
+	// 默认 2 行：2×(13×1.15) + padding(5+5) + border(1+1) = 29.9 + 12 = 41.9
+	def := byID("def")
+	if got, want := def.Height.Resolve(ctx), 41.9; math.Abs(got-want) > 0.5 {
+		t.Errorf("默认 textarea 高度 = %.1f, want %.1f", got, want)
+	}
+	// 显式 rows=3：3×(13×1.15) + padding(2+2) + border(1+1) = 44.85 + 6 = 50.85
+	r3 := byID("r3")
+	if got, want := r3.Height.Resolve(ctx), 50.85; math.Abs(got-want) > 0.5 {
+		t.Errorf("rows=3 textarea 高度 = %.1f, want %.1f", got, want)
+	}
+	// 作者显式 height 优先，不被 rows 覆盖
+	ex := byID("explicit")
+	if got, want := ex.Height.Resolve(ctx), 80.0; math.Abs(got-want) > 0.5 {
+		t.Errorf("显式 height textarea 高度 = %.1f, want %.1f", got, want)
+	}
+}
