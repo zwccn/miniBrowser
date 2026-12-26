@@ -15,13 +15,21 @@ import (
 // 这些通用路径比必要的 source-over 合成慢 10~20 倍。
 // 这里提供等价的整数 Pix 直访实现，仅用于无变换/裁剪/滤镜/混合的安全情形。
 
-// clipCoversRect 判断祖先裁剪区是否完全覆盖命令矩形（此时 Clip 冗余，不影响绘制）。
-func clipCoversRect(clip *paint.Rect, r paint.Rect) bool {
-	if clip == nil {
-		return true
+// solidRectPixel 把命令矩形转成取整后的像素矩形，与 CmdRect 快路径原取整规则一致。
+func solidRectPixel(r paint.Rect) image.Rectangle {
+	return image.Rect(int(r.X), int(r.Y),
+		int(r.X+r.W+0.5), int(r.Y+r.H+0.5))
+}
+
+// fillSolidRectClipped 在应用祖先矩形裁剪 clip 后走 Pix 直访合成。
+// clip 为 nil 或完全覆盖时等价于直接 fillSolidRect；部分相交时先取交集，
+// 使超视口背景与被容器 overflow 裁剪的宽大色条也能绕过多边形光栅化。
+func fillSolidRectClipped(dst *image.RGBA, r paint.Rect, clip *paint.Rect, col gg.RGBA, opacity float64) {
+	ir := solidRectPixel(r)
+	if clip != nil {
+		ir = ir.Intersect(solidRectPixel(*clip))
 	}
-	return clip.X <= r.X && clip.Y <= r.Y &&
-		clip.X+clip.W >= r.X+r.W && clip.Y+clip.H >= r.Y+r.H
+	fillSolidRect(dst, ir, col, opacity)
 }
 
 // fillSolidRect 把非预乘浮点色 col 以 source-over 合成到预乘目标 dst 的矩形 r。

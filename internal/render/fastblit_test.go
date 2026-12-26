@@ -35,6 +35,55 @@ func TestFillSolidRectPixelEquivalent(t *testing.T) {
 	}
 }
 
+// TestFillSolidRectClippedPixelEquivalent 验证带祖先裁剪的纯色矩形快路径与
+// gg.ClipRect + DrawRectangle + Fill 等价，覆盖超视口、宽矮色条与半透明情形。
+func TestFillSolidRectClippedPixelEquivalent(t *testing.T) {
+	const w, h = 800, 600
+	col := gg.RGBA{R: 0.2, G: 0.5, B: 0.8, A: 0.37}
+	cases := []struct {
+		name string
+		r    paint.Rect
+		clip *paint.Rect
+		op   float64
+	}{
+		{"超视口 body 背景", paint.Rect{X: 0, Y: 0, W: 800, H: 918}, nil, 1},
+		{"宽矮色条带裁剪", paint.Rect{X: 0, Y: 44, W: 800, H: 56},
+			&paint.Rect{X: 0, Y: 44, W: 800, H: 556}, 1},
+		{"超视口且受容器裁剪", paint.Rect{X: -20, Y: 10, W: 840, H: 700},
+			&paint.Rect{X: 40, Y: 60, W: 600, H: 420}, 1},
+		{"半透明带裁剪", paint.Rect{X: 50, Y: 30, W: 700, H: 120},
+			&paint.Rect{X: 100, Y: 0, W: 500, H: 300}, 0.6},
+		{"裁剪与矩形不相交", paint.Rect{X: 0, Y: 0, W: 800, H: 600},
+			&paint.Rect{X: 0, Y: 0, W: 0, H: 0}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := gg.NewContext(w, h)
+			ref.SetRGB(1, 1, 1)
+			ref.DrawRectangle(0, 0, w, h)
+			_ = ref.Fill()
+			if tc.clip != nil {
+				ref.Push()
+				ref.ClipRect(tc.clip.X, tc.clip.Y, tc.clip.W, tc.clip.H)
+			}
+			ref.SetRGBA(col.R, col.G, col.B, col.A*tc.op)
+			ref.DrawRectangle(tc.r.X, tc.r.Y, tc.r.W, tc.r.H)
+			_ = ref.Fill()
+			if tc.clip != nil {
+				ref.Pop()
+			}
+
+			fast := gg.NewContext(w, h)
+			fast.SetRGB(1, 1, 1)
+			fast.DrawRectangle(0, 0, w, h)
+			_ = fast.Fill()
+			fillSolidRectClipped(fast.ResizeTarget().ImageView(), tc.r, tc.clip, col, tc.op)
+
+			assertNear(t, ref.Image().(*image.RGBA), fast.Image().(*image.RGBA), 2)
+		})
+	}
+}
+
 // TestBlendImageScaledPixelEquivalent 验证最近邻缩放合成与 gg.DrawImageEx 等价
 // （复现 zwc.cn 命令 2：800x600 canvas 拉伸到 800x800 并带 overflow 裁剪）。
 func TestBlendImageScaledPixelEquivalent(t *testing.T) {

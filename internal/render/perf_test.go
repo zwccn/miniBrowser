@@ -3,7 +3,9 @@ package render
 import (
 	"testing"
 
+	"github.com/gogpu/gg"
 	"gobrowser/internal/css"
+	"gobrowser/internal/paint"
 )
 
 // TestGradientCacheHit 锁定渐变位图缓存：相同参数命中同一对象，
@@ -83,5 +85,29 @@ func BenchmarkGradientRasterizeCold(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		ClearGradientCache()
 		_ = renderRadialGradient(rg, 800, 600)
+	}
+}
+
+// BenchmarkSolidRectPolygon 测量旧路径：超视口大矩形经 gg 多边形光栅化。
+func BenchmarkSolidRectPolygon(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	cc.SetRGBA(0.95, 0.95, 0.95, 1)
+	r := paint.Rect{X: 0, Y: 0, W: 800, H: 918}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		cc.DrawRectangle(r.X, r.Y, r.W, r.H)
+		_ = cc.Fill()
+	}
+}
+
+// BenchmarkSolidRectFast 测量新路径：超视口大矩形经 Pix 直访快路径。
+func BenchmarkSolidRectFast(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	dst := cc.ResizeTarget().ImageView()
+	col := gg.RGBA{R: 0.95, G: 0.95, B: 0.95, A: 1}
+	r := paint.Rect{X: 0, Y: 0, W: 800, H: 918}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		fillSolidRectClipped(dst, r, nil, col, 1)
 	}
 }

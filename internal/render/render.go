@@ -550,14 +550,14 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, cmd.Color.A)
 		switch cmd.Kind {
 		case paint.CmdRect:
-			// 轴对齐、无圆角、无变换/裁剪/滤镜/混合的大面积纯色矩形走 Pix 直访，
+			// 轴对齐、无圆角、无变换/滤镜/混合的纯色矩形走 Pix 直访，
 			// 绕过 gg 的 DrawRectangle+Fill 多边形光栅化（全屏 800x556 单条约 20ms）。
-			if dst != nil && cmd.Radius == 0 && !cmd.HasTransform && clipCoversRect(cmd.Clip, cmd.Rect) &&
+			// 祖先矩形裁剪通过 fillSolidRectClipped 相交生效，不再要求 clip 完全覆盖
+			// 或矩形达到 200x200，使超视口背景与宽而矮的色条同样走快路径。
+			if dst != nil && cmd.Radius == 0 && !cmd.HasTransform &&
 				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Opacity > 0 &&
-				cmd.Rect.W >= 200 && cmd.Rect.H >= 200 {
-				fillSolidRect(dst,
-					image.Rect(int(cmd.Rect.X), int(cmd.Rect.Y),
-						int(cmd.Rect.X+cmd.Rect.W+0.5), int(cmd.Rect.Y+cmd.Rect.H+0.5)),
+				cmd.Rect.W > 0 && cmd.Rect.H > 0 {
+				fillSolidRectClipped(dst, cmd.Rect, cmd.Clip,
 					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: cmd.Color.A}, cmd.Opacity)
 				cc.ResizeTarget().NotifyPixelsChanged()
 				if prof != nil {
