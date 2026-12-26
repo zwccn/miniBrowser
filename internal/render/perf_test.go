@@ -111,3 +111,84 @@ func BenchmarkSolidRectFast(b *testing.B) {
 		fillSolidRectClipped(dst, r, nil, col, 1)
 	}
 }
+
+// BenchmarkTextSpriteBlit 测量文本行命中 coverage 缓存后的着色合成开销。
+func BenchmarkTextSpriteBlit(b *testing.B) {
+	fonts, err := NewFontBook()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer fonts.Close()
+	cmd := paint.Command{Kind: paint.CmdText, Text: "用户管理 示例页面 123", FontSize: 12,
+		Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1}}
+	key, _, _ := textSpriteKeyOf(cmd, 20, 40)
+	sprite := renderTextSprite(fonts, cmd, key)
+	if sprite == nil {
+		b.Fatal("sprite 为空")
+	}
+	cc := gg.NewContext(800, 600)
+	dst := cc.ResizeTarget().ImageView()
+	col := css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		blitTextSprite(dst, sprite.img, 20-sprite.ox, 40-sprite.oy, col, nil)
+	}
+}
+
+// BenchmarkTextSpriteRender 测量文本行首次 coverage 光栅化开销。
+func BenchmarkTextSpriteRender(b *testing.B) {
+	fonts, err := NewFontBook()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer fonts.Close()
+	cmd := paint.Command{Kind: paint.CmdText, Text: "用户管理 示例页面 123", FontSize: 12,
+		Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1}}
+	key, _, _ := textSpriteKeyOf(cmd, 20, 40)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = renderTextSprite(fonts, cmd, key)
+	}
+}
+
+// BenchmarkDrawCommandsTextFrames 连续渲染同一组文本命令，验证缓存命中后的稳态耗时。
+func BenchmarkDrawCommandsTextFrames(b *testing.B) {
+	fonts, err := NewFontBook()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer fonts.Close()
+	ClearTextCache()
+	var cmds []paint.Command
+	for i := 0; i < 30; i++ {
+		cmds = append(cmds, paint.Command{
+			Kind: paint.CmdText, Text: "用户管理 zhaoliu@example.com 编辑", FontSize: 12,
+			Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1},
+			Rect:  paint.Rect{X: 20, Y: float64(40 + i*16), W: 200, H: 17},
+		})
+	}
+	cc := gg.NewContext(800, 600)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		drawCommands(cc, fonts, cmds, 800, 600, nil, true)
+	}
+}
+
+// BenchmarkBaselineY 锁定 textBaselineY 的字体路径缓存命中性能：
+// 系统字体路径解析（os.Stat 探测）与 hhea 度量均进程级缓存，
+// 每条文本命令的基线计算应为纳秒级，避免退回逐次文件系统查询。
+func BenchmarkBaselineY(b *testing.B) {
+	fonts, err := NewFontBook()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer fonts.Close()
+	cmd := paint.Command{Kind: paint.CmdText, Text: "用户管理 示例页面 123", FontSize: 12,
+		Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1},
+		Rect:  paint.Rect{X: 20, Y: 40.5, W: 180, H: 17}, HheaBaseline: true}
+	_ = textBaselineY(cmd, fonts) // 预热缓存
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = textBaselineY(cmd, fonts)
+	}
+}

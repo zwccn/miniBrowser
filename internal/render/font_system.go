@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/gogpu/gg/text"
 )
@@ -183,9 +184,38 @@ func systemFontDirs(goos string) []string {
 	}
 }
 
+// 系统字体文件运行期不变，路径探测结果按 (family,bold,italic) 进程级缓存。
+// 文本基线/行高每条命令都会查此路径，Windows 下 os.Stat 约 0.4ms/次，
+// 缓存后降为纳秒级 map 查找；空结果同样缓存，避免未安装字体反复探测。
+type sysFontPathKey struct {
+	family       string
+	bold, italic bool
+}
+
+var sysFontPathCache = struct {
+	mu    sync.Mutex
+	items map[sysFontPathKey]string
+}{items: make(map[sysFontPathKey]string)}
+
 // resolveSystemFontPath 按字体族与字形查找系统字体文件路径，找不到返回空串。
 // 与 resolveSystemFont 共用候选表，供行高指标（hhea）读取复用。
 func resolveSystemFontPath(family string, bold, italic bool) string {
+	k := sysFontPathKey{family: family, bold: bold, italic: italic}
+	sysFontPathCache.mu.Lock()
+	if p, ok := sysFontPathCache.items[k]; ok {
+		sysFontPathCache.mu.Unlock()
+		return p
+	}
+	sysFontPathCache.mu.Unlock()
+
+	p := probeSystemFontPath(family, bold, italic)
+	sysFontPathCache.mu.Lock()
+	sysFontPathCache.items[k] = p
+	sysFontPathCache.mu.Unlock()
+	return p
+}
+
+func probeSystemFontPath(family string, bold, italic bool) string {
 	spec, ok := systemFontSpecs[family]
 	if !ok {
 		return ""

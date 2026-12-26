@@ -167,3 +167,30 @@ func TestTextSpriteBlitBitExact(t *testing.T) {
 		}
 	}
 }
+
+// TestTextSpriteCrossFrameHit 验证同一命令集跨帧渲染时文本缓存命中（仅首帧光栅化）。
+func TestTextSpriteCrossFrameHit(t *testing.T) {
+	fonts, err := NewFontBook()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fonts.Close()
+	ClearTextCache()
+	cmds := []paint.Command{
+		{Kind: paint.CmdText, Text: "用户管理 示例页面", FontSize: 12,
+			Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1},
+			Rect:  paint.Rect{X: 20, Y: 40.5, W: 120, H: 17}, HheaBaseline: true},
+		{Kind: paint.CmdText, Text: "zhaoliu@example.com", FontSize: 12,
+			Color: css.Color{R: 0.2, G: 0.2, B: 0.2, A: 1},
+			Rect:  paint.Rect{X: 200, Y: 56.5, W: 140, H: 17}, HheaBaseline: true},
+	}
+	cc := gg.NewContext(800, 600)
+	for frame := 1; frame <= 3; frame++ {
+		p := &cmdProfile{}
+		drawCommands(cc, fonts, cmds, 800, 600, p, true)
+		t.Logf("frame %d: Text/render=%d Text/fast=%d", frame, p.cnt["Text/render"], p.cnt["Text/fast"])
+		if frame > 1 && p.cnt["Text/render"] != 0 {
+			t.Errorf("第 %d 帧缓存未命中，出现 %d 次冷光栅化", frame, p.cnt["Text/render"])
+		}
+	}
+}

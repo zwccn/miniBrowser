@@ -114,3 +114,29 @@ func TestTextBaselineY(t *testing.T) {
 		t.Errorf("启用 HheaBaseline 未按 hhea 计算, 得 %.2f", got)
 	}
 }
+
+// TestSystemFontPathCache 锁定路径探测缓存的幂等性：
+// 相同 key 多次解析返回一致结果（含未安装字体/空族），且走缓存后
+// 与直接探测 probeSystemFontPath 一致。
+func TestSystemFontPathCache(t *testing.T) {
+	for _, c := range []struct {
+		family string
+		bold   bool
+		italic bool
+	}{
+		{"arial", false, false},
+		{"arial", true, false},
+		{"microsoft yahei", false, false},
+		{"sans-serif", false, false},
+		{"__no_such_family__", false, false},
+		{"", false, false},
+	} {
+		want := probeSystemFontPath(c.family, c.bold, c.italic)
+		for i := 0; i < 3; i++ {
+			if got := resolveSystemFontPath(c.family, c.bold, c.italic); got != want {
+				t.Errorf("resolveSystemFontPath(%q,%v,%v) 第 %d 次 = %q, want %q",
+					c.family, c.bold, c.italic, i, got, want)
+			}
+		}
+	}
+}

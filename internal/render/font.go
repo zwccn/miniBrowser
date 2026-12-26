@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/gogpu/gg/text"
 )
@@ -70,10 +71,20 @@ func firstExisting(paths []string) string {
 	return ""
 }
 
+var cjkFontPathsCache = struct {
+	once          sync.Once
+	regular, bold string
+}{}
+
 // cjkFontPaths 返回当前平台 CJK 回退字体的常规/粗体实际路径（供行高指标读取复用）。
+// 候选列表与系统字体运行期不变，用 sync.Once 缓存避免每条文本重复 os.Stat。
 func cjkFontPaths() (regular, bold string) {
-	cand := systemCJKCandidates()
-	return firstExisting(cand.regular), firstExisting(cand.bold)
+	cjkFontPathsCache.once.Do(func() {
+		cand := systemCJKCandidates()
+		cjkFontPathsCache.regular = firstExisting(cand.regular)
+		cjkFontPathsCache.bold = firstExisting(cand.bold)
+	})
+	return cjkFontPathsCache.regular, cjkFontPathsCache.bold
 }
 
 // loadCJKSources 加载常规与粗体两份系统 CJK 字体源。
