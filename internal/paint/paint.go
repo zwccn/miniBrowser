@@ -62,37 +62,43 @@ type Command struct {
 
 	HheaBaseline bool // 文本盒由布局层度量，启用 Chrome hhea 基线对齐
 
+	// CmdControl 专用：控件的 border-box 矩形（Rect 为 content box）。
+	// 勾选态的蓝底、select 箭头、textarea resize 手柄需贴齐 border-box。
+	BorderRect Rect
+
 	// P7-A 视觉属性
-	Shadows          []css.Shadow
-	LetterSpacing    float64
-	FontFamily       string
-	AccentColor      css.Color
-	HasAccent        bool
-	OutlineWidth     float64
-	OutlineOffset    float64
-	OutlineColor     css.Color
-	OutlineStyle     string
-	BorderStyle      string       // "dashed" | "dotted" | "solid" | ...
-	BorderColors     [4]css.Color // 上右下左独立边框颜色
-	BorderMultiColor bool         // true 时按 BorderColors 逐边绘制
-	BackgroundKind   string       // "none" | "url" | "linear-gradient" | "conic-gradient"
-	BackgroundGrad   *css.LinearGradient
-	BgConic          *css.ConicGradient
-	BgRadial         *css.RadialGradient
-	MaskRadial       *css.RadialGradient // mask-image: radial-gradient(...)
-	TextStrokeWidth  float64
-	TextStrokeColor  css.Color
-	HasTextStroke    bool
-	TextFillLayers   []css.BackgroundLayer // background-clip: text 的渐变填充层（顶层在前）
-	TextFillRect     Rect                  // 渐变填充的坐标区域
-	MaskLinear       *css.LinearGradient   // mask-image: linear-gradient(...) 水平扫染遮罩
-	MaskRect         Rect                  // mask 参照盒（border box）
-	MaskSize         css.BackgroundSize
-	MaskPos          css.BackgroundPosition
-	BgClipRect       *Rect // background-clip 区域（nil 表示不额外裁剪）
-	BackgroundSize   css.BackgroundSize
-	BackgroundPos    css.BackgroundPosition
-	BackgroundRepeat css.BackgroundRepeat
+	Shadows            []css.Shadow
+	LetterSpacing      float64
+	FontFamily         string
+	AccentColor        css.Color
+	HasAccent          bool
+	OutlineWidth       float64
+	OutlineOffset      float64
+	OutlineColor       css.Color
+	OutlineStyle       string
+	BorderStyle        string       // "dashed" | "dotted" | "solid" | ...
+	BorderColors       [4]css.Color // 上右下左独立边框颜色
+	BorderMultiColor   bool         // true 时按 BorderColors 逐边绘制
+	TopGapX1, TopGapX2 float64      // CmdBorder 顶边在 [X1,X2] 区间断开（fieldset legend 骑边框）
+	HasTopGap          bool
+	BackgroundKind     string // "none" | "url" | "linear-gradient" | "conic-gradient"
+	BackgroundGrad     *css.LinearGradient
+	BgConic            *css.ConicGradient
+	BgRadial           *css.RadialGradient
+	MaskRadial         *css.RadialGradient // mask-image: radial-gradient(...)
+	TextStrokeWidth    float64
+	TextStrokeColor    css.Color
+	HasTextStroke      bool
+	TextFillLayers     []css.BackgroundLayer // background-clip: text 的渐变填充层（顶层在前）
+	TextFillRect       Rect                  // 渐变填充的坐标区域
+	MaskLinear         *css.LinearGradient   // mask-image: linear-gradient(...) 水平扫染遮罩
+	MaskRect           Rect                  // mask 参照盒（border box）
+	MaskSize           css.BackgroundSize
+	MaskPos            css.BackgroundPosition
+	BgClipRect         *Rect // background-clip 区域（nil 表示不额外裁剪）
+	BackgroundSize     css.BackgroundSize
+	BackgroundPos      css.BackgroundPosition
+	BackgroundRepeat   css.BackgroundRepeat
 
 	// P7-B 表单占位符
 	Placeholder         bool
@@ -403,6 +409,24 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 				PaintOrder:  order,
 				SubOrder:    bgSub,
 			}
+			// fieldset 的首个 legend 盒骑在顶边框上：顶边在 legend 水平区间断开，
+			// 边框矩形顶边下移到 legend 垂直中心（Chrome 实测 legend 中线即顶边框线）。
+			if b.Node != nil && b.Node.Tag == "fieldset" && len(b.Children) > 0 {
+				lg := b.Children[0]
+				if lg.Node != nil && lg.Node.Tag == "legend" {
+					lgTop := lg.Rect.Y - lg.Padding.Top - lg.BorderWidth
+					lgH := lg.Rect.H + lg.Padding.Top + lg.Padding.Bottom + lg.BorderWidth*2
+					shift := lgTop + lgH/2 - bc.Rect.Y
+					bc.Rect.Y += shift
+					bc.Rect.H -= shift
+					if bc.Rect.H < 0 {
+						bc.Rect.H = 0
+					}
+					bc.HasTopGap = true
+					bc.TopGapX1 = lg.Rect.X - lg.Padding.Left - lg.BorderWidth - 3
+					bc.TopGapX2 = lg.Rect.X + lg.Rect.W + lg.Padding.Right + lg.BorderWidth + 3
+				}
+			}
 			if b.Style.BorderSideColorSet {
 				bc.BorderMultiColor = true
 				for i := 0; i < 4; i++ {
@@ -479,6 +503,7 @@ func visit(b *layout.Box, cmds *[]Command, ctx visitCtx) {
 		*cmds = append(*cmds, Command{
 			Kind:                CmdControl,
 			Rect:                Rect{X: b.Rect.X, Y: b.Rect.Y, W: b.Rect.W, H: b.Rect.H},
+			BorderRect:          bgRect,
 			Text:                b.ControlText,
 			Color:               withOpacity(b.Style.Color, opacity),
 			FontSize:            b.Style.FontSize,

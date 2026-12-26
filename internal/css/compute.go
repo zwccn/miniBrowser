@@ -15,12 +15,12 @@ import (
 // 且 cascadia 能正确处理 "button:hover span" 这类祖先伪类组合。
 // 这些属性由 internal/event 在交互状态变化时设置/移除，不暴露给 JS getAttribute。
 const (
-	HoverAttr         = "data-gb-hover"
-	ActiveAttr        = "data-gb-active"
-	FocusAttr         = "data-gb-focus"
-	FocusVisibleAttr  = "data-gb-focus-visible"
-	ValidAttr         = "data-gb-valid"
-	InvalidAttr       = "data-gb-invalid"
+	HoverAttr        = "data-gb-hover"
+	ActiveAttr       = "data-gb-active"
+	FocusAttr        = "data-gb-focus"
+	FocusVisibleAttr = "data-gb-focus-visible"
+	ValidAttr        = "data-gb-valid"
+	InvalidAttr      = "data-gb-invalid"
 )
 
 var dynamicPseudoAttrs = strings.NewReplacer(
@@ -89,11 +89,11 @@ func compileRules(rules []Rule, startOrder int, isUA bool) []compiledRule {
 
 // Engine 持有已解析的样式表，负责为整棵 DOM 树计算样式。
 type Engine struct {
-	sheetRules   []compiledRule
-	fontFaces    []FontFace
-	keyframes    map[string][]Keyframe
+	sheetRules    []compiledRule
+	fontFaces     []FontFace
+	keyframes     map[string][]Keyframe
 	propertyRules map[string]PropertyRule
-	mediaEnv     MediaEnv
+	mediaEnv      MediaEnv
 	// relational 表示样式表含跨节点依赖的选择器（:has / 兄弟组合符 / 结构伪类），
 	// 此时单个节点的变更可能影响兄弟或祖先的样式，增量级联需保守退化为全量。
 	relational bool
@@ -104,24 +104,28 @@ const uaStylesheet = `
 input, textarea, select, button { font-size: 13px; color: #000000; margin: 0; }
 input:not([type]), input[type=text], input[type=search], input[type=password],
 input[type=email], input[type=url], input[type=tel], input[type=number] {
-	display: inline-block; box-sizing: border-box; width: 177px; height: 22px;
-	padding: 2px 4px; border: 1px solid #7f9db9; border-radius: 2px; background: #ffffff;
+	display: inline-block; box-sizing: border-box; width: 178px; height: 22px;
+	padding: 1px 2px; border: 1px solid #767676; border-radius: 0; background: #ffffff;
 }
 input[type=checkbox], input[type=radio] {
-	display: inline-block; box-sizing: border-box; width: 14px; height: 14px;
-	margin: 0 3px; border: 1px solid #666666; border-radius: 2px; background: #ffffff;
+	display: inline-block; box-sizing: border-box; width: 13px; height: 13px;
+	margin: 3px 3px 3px 4px; border: 1px solid #767676; border-radius: 2px; background: #ffffff;
 }
+input[type=radio] { border-radius: 50%; }
 input[type=button], input[type=submit], input[type=reset], button {
 	display: inline-block; box-sizing: border-box; height: 26px;
-	padding: 2px 10px; border: 1px solid #767676; border-radius: 3px; background: #efefef;
+	padding: 2px 10px; border: 1px solid #767676; border-radius: 2px; background: #f0f0f0;
+}
+input[type=button], input[type=submit], input[type=reset] {
+	height: 21px; padding: 1px 6px; font-size: 13.3333px;
 }
 textarea {
-	display: inline-block; box-sizing: border-box; width: 200px;
-	padding: 3px 4px; border: 1px solid #7f9db9; border-radius: 2px; background: #ffffff;
+	display: inline-block; box-sizing: border-box; width: 161px;
+	padding: 2px 2px; border: 1px solid #767676; border-radius: 0; background: #ffffff;
 }
 select {
-	display: inline-block; box-sizing: border-box; width: 130px; height: 23px;
-	padding: 1px 4px; border: 1px solid #7f9db9; border-radius: 2px; background: #ffffff;
+	display: inline-block; box-sizing: border-box; width: 86px; height: 20px;
+	padding: 0 16px 0 0; border: 1px solid #767676; border-radius: 0; background: #ffffff;
 }
 option { display: none; }
 input:disabled, button:disabled, textarea:disabled, select:disabled { opacity: 0.55; }

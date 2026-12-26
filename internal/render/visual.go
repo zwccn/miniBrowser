@@ -186,7 +186,30 @@ func drawBorder(cc *gg.Context, cmd paint.Command) {
 		}
 	}
 	cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, clampAlpha(cmd.Color.A))
-	if cmd.Radius > 0 {
+	if cmd.HasTopGap {
+		// 顶边在 legend 水平区间断开：画左段顶边、右段顶边与其余三边。
+		// 1px 线对齐到半像素中心，避免抗锯齿淡化（Chrome 为实心 1px 灰线）。
+		r := cmd.Rect
+		top := math.Round(r.Y) + 0.5
+		bottom := r.Y + r.H
+		left := r.X
+		right := r.X + r.W
+		x1, x2 := cmd.TopGapX1, cmd.TopGapX2
+		if x1 > left {
+			cc.DrawLine(left, top, math.Min(x1, right), top)
+			_ = cc.Stroke()
+		}
+		if x2 < right {
+			cc.DrawLine(math.Max(x2, left), top, right, top)
+			_ = cc.Stroke()
+		}
+		cc.DrawLine(left, top, left, bottom)
+		_ = cc.Stroke()
+		cc.DrawLine(right, top, right, bottom)
+		_ = cc.Stroke()
+		cc.DrawLine(left, bottom, right, bottom)
+		_ = cc.Stroke()
+	} else if cmd.Radius > 0 {
 		cc.DrawRoundedRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H, cmd.Radius)
 	} else {
 		cc.DrawRectangle(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.W, cmd.Rect.H)

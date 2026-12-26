@@ -73,5 +73,5 @@ func selectedOptionText(selectNode *dom.Node) string {
 }
 
 func maskPassword(s string) string {
-	return strings.Repeat("*", len([]rune(s)))
+	return strings.Repeat("\u2022", len([]rune(s)))
 }

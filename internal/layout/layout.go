@@ -57,49 +57,49 @@ const (
 
 // Box 是渲染树节点，一个 DOM 节点对应一个 Box。
 type Box struct {
-	Node         *dom.Node
-	Parent       *Box // 父 Box，供事件冒泡与命中测试向上回溯
-	Style        css.ComputedStyle
-	Rect         Rect // 内容盒的绝对坐标与尺寸
-	Margin       css.Rect
-	Padding      css.Rect
-	BorderWidth  float64
-	BorderRadius float64
-	Text         string // 仅文本节点有值
-	Children     []*Box
-	Display      string // "block" | "inline" | "inline-block" | "list-item" | "none"
-	MarkerText   string // 列表项标记
-	MarkerX      float64
-	MarkerY      float64
+	Node             *dom.Node
+	Parent           *Box // 父 Box，供事件冒泡与命中测试向上回溯
+	Style            css.ComputedStyle
+	Rect             Rect // 内容盒的绝对坐标与尺寸
+	Margin           css.Rect
+	Padding          css.Rect
+	BorderWidth      float64
+	BorderRadius     float64
+	Text             string // 仅文本节点有值
+	Children         []*Box
+	Display          string // "block" | "inline" | "inline-block" | "list-item" | "none"
+	MarkerText       string // 列表项标记
+	MarkerX          float64
+	MarkerY          float64
 	Image            image.Image   // <img> 替换元素图片
 	Background       image.Image   // CSS background-image: url(...)
 	BackgroundImages []image.Image // 多背景各图层图片（按 BackgroundLayers 索引）
-	ImageAlt     string      // 图片加载失败时的替代文本
-	Control      ControlKind // 表单控件类型
-	ControlText  string      // 控件显示文本（value / 按钮文字 / 选中项文字）
-	Placeholder  bool        // ControlText 为 ::placeholder 提示文本
-	PaintOrder   int         // 文档序，供 paint 在同 z-index 时稳定排序
-	Pseudo       string      // "before" | "after" | ""（合成伪元素盒，编号位于真实子节点之后）
-	StackZ       int         // 所属 stacking context 的 z-index（简化模型）
-	StaticX      float64     // 静态流位置（absolute 的 auto 偏移回退）
-	StaticY      float64
-	IsFlexItem   bool
-	Modal        bool             // showModal() 打开的 <dialog>
-	Backdrop     *Rect            // 模态遮罩区域（由布局阶段填充）
-	Canvas       *canvas.Surface  // <canvas> 2D 绘图表面
+	ImageAlt         string        // 图片加载失败时的替代文本
+	Control          ControlKind   // 表单控件类型
+	ControlText      string        // 控件显示文本（value / 按钮文字 / 选中项文字）
+	Placeholder      bool          // ControlText 为 ::placeholder 提示文本
+	PaintOrder       int           // 文档序，供 paint 在同 z-index 时稳定排序
+	Pseudo           string        // "before" | "after" | ""（合成伪元素盒，编号位于真实子节点之后）
+	StackZ           int           // 所属 stacking context 的 z-index（简化模型）
+	StaticX          float64       // 静态流位置（absolute 的 auto 偏移回退）
+	StaticY          float64
+	IsFlexItem       bool
+	Modal            bool            // showModal() 打开的 <dialog>
+	Backdrop         *Rect           // 模态遮罩区域（由布局阶段填充）
+	Canvas           *canvas.Surface // <canvas> 2D 绘图表面
 
 	// CSS 2.1 §17.6.2 折叠边框模型的单元格边框（上/右/下/左）
 	CollapseMode    bool
-	CollapseRect    Rect         // 单元格外框（网格交叉点围成的矩形）
+	CollapseRect    Rect // 单元格外框（网格交叉点围成的矩形）
 	CollapseBorders [4]BorderEdge
 
 	// CSS 2.1 §11.1.1 Overflow 裁剪与滚动偏移
-	Clip             *Rect // padding box 裁剪区（nil 表示不裁剪）
-	ScrollX, ScrollY float64
-	Scrollable           bool    // 可滚动容器（overflow != visible 或溢出的文档根）
-	ContentW, ContentH   float64 // 内容尺寸（含 padding，相对 padding box 原点）
-	ClientW, ClientH     float64 // 可见的 padding box 尺寸
-	HasVScroll, HasHScroll bool  // 是否需要绘制纵向/横向滚动条
+	Clip                   *Rect // padding box 裁剪区（nil 表示不裁剪）
+	ScrollX, ScrollY       float64
+	Scrollable             bool    // 可滚动容器（overflow != visible 或溢出的文档根）
+	ContentW, ContentH     float64 // 内容尺寸（含 padding，相对 padding box 原点）
+	ClientW, ClientH       float64 // 可见的 padding box 尺寸
+	HasVScroll, HasHScroll bool    // 是否需要绘制纵向/横向滚动条
 }
 
 // BorderEdge 是折叠边框模型中单条已消解冲突的边框。
@@ -662,6 +662,31 @@ func (s *layoutSession) layoutBoxContent(b *Box, contentX, contentY, contentW, v
 		contentH = 0
 	}
 	b.Rect = Rect{X: contentX, Y: contentY, W: contentW, H: contentH}
+
+	// Chrome fieldset + legend：首个图例盒 shrink-to-fit 宽度，并上移骑在顶边框上，
+	// 其垂直中心对齐下移后的顶边框线（y0 + legendH/2）。内容流位置保持不变。
+	if b.Node != nil && b.Node.Tag == "fieldset" && len(b.Children) > 0 {
+		lg := b.Children[0]
+		if lg.Node != nil && lg.Node.Tag == "legend" {
+			lgBorderTop := lg.Rect.Y - lg.Padding.Top - lg.BorderWidth
+			fieldsetBorderTop := b.Rect.Y - b.Padding.Top - b.BorderWidth
+			s.shiftBoxTree(lg, fieldsetBorderTop-lgBorderTop)
+			tw, _ := s.measure(lg.Node.TextContent(), lg.Style)
+			lg.Rect.W = tw + lg.Padding.Left + lg.Padding.Right + lg.BorderWidth*2
+		}
+	}
+}
+
+// shiftBoxTree 递归平移盒及其后代（用于 fieldset legend 视觉上移，不改变内容流）。
+func (s *layoutSession) shiftBoxTree(b *Box, dy float64) {
+	if b == nil || dy == 0 {
+		return
+	}
+	b.Rect.Y += dy
+	b.MarkerY += dy
+	for _, c := range b.Children {
+		s.shiftBoxTree(c, dy)
+	}
 }
 
 func fcResolve(b *Box, ctx css.ResolveCtx) css.ResolveCtx {

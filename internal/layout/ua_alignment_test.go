@@ -141,3 +141,74 @@ func TestFlexColumnExplicitHeightContentBox(t *testing.T) {
 		t.Errorf("space-between 主轴间距 %.2f 异常（期望 ≈50）", gap)
 	}
 }
+
+// TestFormControlUAStyles 覆盖 Chrome 109 表单控件的 UA 默认尺寸与配色：
+// border #767676、input 178x22、checkbox/radio 13x13、button 背景 #f0f0f0。
+func TestFormControlUAStyles(t *testing.T) {
+	src := `<html><body>
+		<input id="t" type="text">
+		<input id="cb" type="checkbox" checked>
+		<input id="r" type="radio" checked>
+		<button id="b">Submit</button>
+		<select id="s"><option>Beijing</option><option selected>Shanghai</option></select>
+	</body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngine(doc).Compute(doc)
+	byID := map[string]css.ComputedStyle{}
+	for n, s := range styles {
+		if n.Type == dom.ElementNode {
+			byID[n.AttrValue("id")] = s
+		}
+	}
+	borderCol := byID["t"].BorderColor
+	if borderCol.R < 0.44 || borderCol.R > 0.48 || borderCol.G < 0.44 || borderCol.G > 0.48 {
+		t.Errorf("input 边框色应为 #767676(≈0.463)，got %.3f/%.3f", borderCol.R, borderCol.G)
+	}
+	if w := byID["t"].Width.Resolve(css.ResolveCtx{FontSize: 13}); w != 178 {
+		t.Errorf("text input 默认宽应为 178，got %.2f", w)
+	}
+	if w := byID["cb"].Width.Resolve(css.ResolveCtx{FontSize: 13}); w != 13 {
+		t.Errorf("checkbox 默认宽应为 13，got %.2f", w)
+	}
+	if w := byID["r"].Width.Resolve(css.ResolveCtx{FontSize: 13}); w != 13 {
+		t.Errorf("radio 默认宽应为 13，got %.2f", w)
+	}
+	if bg := byID["b"].BackgroundColor; bg.R < 0.93 || bg.R > 0.95 {
+		t.Errorf("button 背景应为 #f0f0f0(≈0.941)，got %.3f", bg.R)
+	}
+	if r := byID["r"].BorderRadiusPct; r != 50 {
+		t.Errorf("radio 圆角应为 50%%，got %.1f", r)
+	}
+}
+
+// TestLegendRidesFieldsetBorder 覆盖 fieldset 首个 legend 骑在顶边框：
+// legend 上移使盒顶对齐 fieldset 边框盒顶，且宽度 shrink-to-fit（不撑满整行）。
+func TestLegendRidesFieldsetBorder(t *testing.T) {
+	src := `<html><head><style>
+		fieldset { border: 1px solid #aaa; padding: 10px 12px; }
+		legend { padding: 0 4px; }
+	</style></head><body><fieldset><legend>Account</legend><div>row</div></fieldset></body></html>`
+	doc, err := dom.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	styles := css.NewEngineWithEnv(doc, nil, "", css.DefaultMediaEnv()).Compute(doc)
+	box := (&Engine{Measurer: mcMeasurer{}}).Layout(doc, styles, 800, 600)
+	fs := findByTag(box, "fieldset")
+	lg := findByTag(box, "legend")
+	if fs == nil || lg == nil {
+		t.Fatal("未找到 fieldset/legend")
+	}
+	fsBorderTop := fs.Rect.Y - fs.Padding.Top - fs.BorderWidth
+	lgBorderTop := lg.Rect.Y - lg.Padding.Top - lg.BorderWidth
+	if d := lgBorderTop - fsBorderTop; d < -1 || d > 1 {
+		t.Errorf("legend 盒顶应对齐 fieldset 边框盒顶，偏移 %.2f", d)
+	}
+	// legend 宽度 shrink-to-fit（Account 约 50px + padding 8px），远小于 fieldset 内容宽。
+	if lg.Rect.W >= fs.Rect.W*0.5 {
+		t.Errorf("legend 应 shrink-to-fit，got w=%.2f vs fieldset 内容宽 %.2f", lg.Rect.W, fs.Rect.W)
+	}
+}
