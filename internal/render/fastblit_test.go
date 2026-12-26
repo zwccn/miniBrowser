@@ -84,6 +84,90 @@ func TestFillSolidRectClippedPixelEquivalent(t *testing.T) {
 	}
 }
 
+// TestSolidBorderPixelEquivalent 验证 1px 实线边框快路径与 drawBorder 慢路径像素等价，
+// 覆盖超视口、祖先裁剪、半透明与角点叠加情形。
+func TestSolidBorderPixelEquivalent(t *testing.T) {
+	const w, h = 800, 600
+	cases := []struct {
+		name string
+		r    paint.Rect
+		clip *paint.Rect
+		col  css.Color
+		op   float64
+	}{
+		{"普通 1px 边框", paint.Rect{X: 10, Y: 20, W: 120, H: 60}, nil,
+			css.Color{R: 0.75, G: 0.75, B: 0.75, A: 1}, 1},
+		{"超视口大边框", paint.Rect{X: 0, Y: 150, W: 799, H: 303}, nil,
+			css.Color{R: 0.8, G: 0.8, B: 0.8, A: 1}, 1},
+		{"带祖先裁剪", paint.Rect{X: 16, Y: 558, W: 769, H: 286},
+			&paint.Rect{X: 0, Y: 44, W: 800, H: 556},
+			css.Color{R: 0.6, G: 0.6, B: 0.6, A: 1}, 1},
+		{"半透明边框", paint.Rect{X: 30, Y: 40, W: 200, H: 100}, nil,
+			css.Color{R: 0.2, G: 0.5, B: 0.8, A: 0.37}, 1},
+		{"负坐标超视口", paint.Rect{X: -20, Y: -10, W: 840, H: 700},
+			&paint.Rect{X: 0, Y: 0, W: 800, H: 600},
+			css.Color{R: 0.3, G: 0.3, B: 0.3, A: 0.8}, 1},
+		{"小尺寸 1x1", paint.Rect{X: 5, Y: 5, W: 1, H: 1}, nil,
+			css.Color{R: 0.9, G: 0.1, B: 0.1, A: 1}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := paint.Command{Kind: paint.CmdBorder, Rect: tc.r, LineWidth: 1,
+				Color: tc.col, Opacity: tc.op}
+			if !solidBorderShape(cmd) {
+				t.Fatal("应命中 1px 实线边框快路径条件")
+			}
+			ref := gg.NewContext(w, h)
+			ref.SetRGB(1, 1, 1)
+			ref.DrawRectangle(0, 0, w, h)
+			_ = ref.Fill()
+			if tc.clip != nil {
+				ref.Push()
+				ref.ClipRect(tc.clip.X, tc.clip.Y, tc.clip.W, tc.clip.H)
+			}
+			drawBorder(ref, cmd)
+			if tc.clip != nil {
+				ref.Pop()
+			}
+
+			fast := gg.NewContext(w, h)
+			fast.SetRGB(1, 1, 1)
+			fast.DrawRectangle(0, 0, w, h)
+			_ = fast.Fill()
+			fillSolidBorderClipped(fast.ResizeTarget().ImageView(), tc.r, tc.clip,
+				gg.RGBA{R: tc.col.R, G: tc.col.G, B: tc.col.B, A: tc.col.A}, tc.op)
+
+			assertNear(t, ref.Image().(*image.RGBA), fast.Image().(*image.RGBA), 2)
+		})
+	}
+}
+
+// TestSolidBorderShapeGuards 锁定非 1px 实线边框不会误入快路径。
+func TestSolidBorderShapeGuards(t *testing.T) {
+	base := paint.Command{Kind: paint.CmdBorder,
+		Rect: paint.Rect{X: 10, Y: 10, W: 100, H: 50}, LineWidth: 1}
+	if !solidBorderShape(base) {
+		t.Fatal("基础 1px 实线边框应命中")
+	}
+	for _, mut := range []struct {
+		name string
+		fn   func(*paint.Command)
+	}{
+		{"圆角", func(c *paint.Command) { c.Radius = 4 }},
+		{"宽边框", func(c *paint.Command) { c.LineWidth = 2 }},
+		{"虚线", func(c *paint.Command) { c.BorderStyle = "dashed" }},
+		{"点线", func(c *paint.Command) { c.BorderStyle = "dotted" }},
+		{"legend 顶边断开", func(c *paint.Command) { c.HasTopGap = true }},
+		{"四边分色", func(c *paint.Command) { c.BorderMultiColor = true }},
+	} {
+		c := base
+		mut.fn(&c)
+		if solidBorderShape(c) {
+			t.Errorf("%s 不应命中 1px 实线边框快路径", mut.name)
+		}
+	}
+}
+
 // TestBlendImageScaledPixelEquivalent 验证最近邻缩放合成与 gg.DrawImageEx 等价
 // （复现 zwc.cn 命令 2：800x600 canvas 拉伸到 800x800 并带 overflow 裁剪）。
 func TestBlendImageScaledPixelEquivalent(t *testing.T) {
@@ -92,8 +176,8 @@ func TestBlendImageScaledPixelEquivalent(t *testing.T) {
 	src := gg.NewContext(800, 600)
 	src.Clear()
 	for i := 0; i < 40; i++ {
-		x := float64(i*37 % 780)
-		y := float64(i*53 % 580)
+		x := float64(i * 37 % 780)
+		y := float64(i * 53 % 580)
 		src.SetRGBA(0.4, 0.7, 1, 0.25+float64(i%5)*0.12)
 		src.DrawLine(x, y, x+40, y+30)
 		_ = src.Stroke()

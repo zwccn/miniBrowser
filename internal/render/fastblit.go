@@ -32,6 +32,43 @@ func fillSolidRectClipped(dst *image.RGBA, r paint.Rect, clip *paint.Rect, col g
 	fillSolidRect(dst, ir, col, opacity)
 }
 
+// solidBorderRects 把轴对齐 1px 实线边框拆成 4 个整数像素矩形：
+// 顶/底边含左右角点，左/右边仅中段，避免角点重复叠加（半透明时尤重要）。
+// 坐标取整到整数像素边界，与 Chrome 实心 1px 线一致；gg 的 DrawRectangle+Stroke
+// 在中心线为整数时会跨两行各 50% 抗锯齿淡化，此拆分同时修正该偏差。
+func solidBorderRects(r paint.Rect) [4]paint.Rect {
+	// 边框中心线 = 边框盒外边缘 + 0.5，故覆盖中心线的像素列取 floor，
+	// 使外边缘落在整数像素时边框正好占据该列（round 在半整数会偏移 1px）。
+	x0 := int(math.Floor(r.X))
+	y0 := int(math.Floor(r.Y))
+	x1 := int(math.Floor(r.X + r.W))
+	y1 := int(math.Floor(r.Y + r.H))
+	if x1 < x0 || y1 < y0 {
+		return [4]paint.Rect{}
+	}
+	return [4]paint.Rect{
+		{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: 1},
+		{X: float64(x0), Y: float64(y1), W: float64(x1 - x0 + 1), H: 1},
+		{X: float64(x0), Y: float64(y0 + 1), W: 1, H: float64(y1 - y0 - 1)},
+		{X: float64(x1), Y: float64(y0 + 1), W: 1, H: float64(y1 - y0 - 1)},
+	}
+}
+
+// solidBorderShape 判断 CmdBorder 是否为轴对齐、单色、实线 1px 矩形边框，
+// 可统一用 4 个整数像素矩形绘制（绕开 gg 的 Stroke 多边形光栅化）。
+func solidBorderShape(cmd paint.Command) bool {
+	return cmd.Radius == 0 && !cmd.HasTopGap && !cmd.BorderMultiColor &&
+		cmd.BorderStyle != "dashed" && cmd.BorderStyle != "dotted" &&
+		cmd.LineWidth == 1 && cmd.Rect.W >= 1 && cmd.Rect.H >= 1
+}
+
+// fillSolidBorderClipped 以 4 个整数像素矩形绘制 1px 实线边框，并应用祖先裁剪 clip。
+func fillSolidBorderClipped(dst *image.RGBA, r paint.Rect, clip *paint.Rect, col gg.RGBA, opacity float64) {
+	for _, er := range solidBorderRects(r) {
+		fillSolidRectClipped(dst, er, clip, col, opacity)
+	}
+}
+
 // fillSolidRect 把非预乘浮点色 col 以 source-over 合成到预乘目标 dst 的矩形 r。
 // 颜色量化遵循 gg.RGBA（预乘 16bit → 8bit 取高字节），与 DrawRectangle+Fill 等价。
 func fillSolidRect(dst *image.RGBA, r image.Rectangle, col gg.RGBA, opacity float64) {

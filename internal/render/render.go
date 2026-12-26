@@ -661,7 +661,19 @@ func drawCommands(cc *gg.Context, fonts *FontBook, cmds []paint.Command, w, h fl
 			cc.DrawLine(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X+cmd.Rect.W, cmd.Rect.Y)
 			_ = cc.Stroke()
 		case paint.CmdBorder:
-			drawBorder(cc, cmd)
+			// 轴对齐单色 1px 实线边框走 Pix 直访，绕过 gg 的 Stroke 多边形光栅化；
+			// 祖先矩形裁剪通过 fillSolidBorderClipped 相交生效。
+			if dst != nil && solidBorderShape(cmd) && !cmd.HasTransform &&
+				cmd.BlendMode == "" && cmd.Filter == "" && cmd.Opacity > 0 {
+				fillSolidBorderClipped(dst, cmd.Rect, cmd.Clip,
+					gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: clampAlpha(cmd.Color.A)}, 1)
+				cc.ResizeTarget().NotifyPixelsChanged()
+				if prof != nil {
+					label = "Border/fast"
+				}
+			} else {
+				drawBorder(cc, cmd)
+			}
 		case paint.CmdImage:
 			if cmd.Image != nil && cmd.Rect.W > 0 && cmd.Rect.H > 0 {
 				buf := gg.ImageBufFromImage(applyFilterImage(cmd.Image, cmd.Filter))

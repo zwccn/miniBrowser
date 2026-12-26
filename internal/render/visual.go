@@ -150,6 +150,16 @@ func clampAlpha(a float64) float64 {
 
 // drawBorder 绘制元素边框，支持 dashed/dotted 线型与圆形四边分色（如 .ring.r2 的亮蓝弧段）。
 func drawBorder(cc *gg.Context, cmd paint.Command) {
+	if solidBorderShape(cmd) {
+		// 轴对齐单色 1px 实线边框：4 个整数像素矩形 Fill，与 Pix 直访快路径像素等价，
+		// 且避免 gg.DrawRectangle+Stroke 在整数中心线上的两行 50% 抗锯齿淡化。
+		cc.SetRGBA(cmd.Color.R, cmd.Color.G, cmd.Color.B, clampAlpha(cmd.Color.A))
+		for _, er := range solidBorderRects(cmd.Rect) {
+			cc.DrawRectangle(er.X, er.Y, er.W, er.H)
+			_ = cc.Fill()
+		}
+		return
+	}
 	cc.SetLineWidth(cmd.LineWidth)
 	switch cmd.BorderStyle {
 	case "dashed":

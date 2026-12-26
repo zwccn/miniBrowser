@@ -192,3 +192,29 @@ func BenchmarkBaselineY(b *testing.B) {
 		_ = textBaselineY(cmd, fonts)
 	}
 }
+
+// BenchmarkSolidBorderStroke 测量 gg DrawRectangle+Stroke 绘制大 1px 边框的耗时（优化前路径）。
+func BenchmarkSolidBorderStroke(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	cmd := paint.Command{Kind: paint.CmdBorder,
+		Rect: paint.Rect{X: 0, Y: 150, W: 799, H: 303}, LineWidth: 1,
+		Color: css.Color{R: 0.8, G: 0.8, B: 0.8, A: 1}, Opacity: 1}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		drawBorder(cc, cmd)
+	}
+}
+
+// BenchmarkSolidBorderFast 测量 4 个整数矩形 Pix 直访绘制同一 1px 边框的耗时。
+func BenchmarkSolidBorderFast(b *testing.B) {
+	cc := gg.NewContext(800, 600)
+	dst := cc.ResizeTarget().ImageView()
+	cmd := paint.Command{Kind: paint.CmdBorder,
+		Rect: paint.Rect{X: 0, Y: 150, W: 799, H: 303}, LineWidth: 1,
+		Color: css.Color{R: 0.8, G: 0.8, B: 0.8, A: 1}, Opacity: 1}
+	col := gg.RGBA{R: cmd.Color.R, G: cmd.Color.G, B: cmd.Color.B, A: cmd.Color.A}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		fillSolidBorderClipped(dst, cmd.Rect, cmd.Clip, col, 1)
+	}
+}
